@@ -828,16 +828,16 @@ pub fn guard_close(demo: Entity<DemoView>, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// Lends `accessibility_id` to widgets, like `Button`, that lack `StatefulInteractiveElement`.
-pub struct A11y<E>(pub E);
+/// Lends `StatefulInteractiveElement` methods such as `on_drag` to widgets, like `Button`, that lack it.
+pub struct Draggable<E>(pub E);
 
-impl<E: InteractiveElement> InteractiveElement for A11y<E> {
+impl<E: InteractiveElement> InteractiveElement for Draggable<E> {
     fn interactivity(&mut self) -> &mut Interactivity {
         self.0.interactivity()
     }
 }
 
-impl<E: InteractiveElement> StatefulInteractiveElement for A11y<E> {}
+impl<E: InteractiveElement> StatefulInteractiveElement for Draggable<E> {}
 
 /// Reports its element as disabled to accessibility, which no GPUI widget does at the pinned
 /// version, so tests can check how actions treat a disabled target. Everything else delegates.
@@ -1008,9 +1008,8 @@ impl Render for DemoView {
             .gap(px(8.))
             .child(div().child(format!("clicks: {}", self.clicks)))
             .child(
-                A11y(Button::new("count"))
+                Button::new("count")
                     .accessibility_id("count")
-                    .0
                     .primary()
                     .label("Count")
                     .tooltip("Count")
@@ -1125,16 +1124,14 @@ impl Render for DemoView {
                 h_flex()
                     .gap(px(8.))
                     .child(
-                        A11y(Button::new("chip"))
-                            .accessibility_id("chip")
+                        Draggable(Button::new("chip").accessibility_id("chip"))
                             .on_drag(Chip, |_, _, _, cx| cx.new(|_| ChipGhost))
                             .0
                             .label("Chip"),
                     )
                     .child(
-                        A11y(Button::new("dropzone"))
+                        Button::new("dropzone")
                             .accessibility_id("dropzone")
-                            .0
                             .label(if self.dropped == 0 {
                                 "Drop here".to_string()
                             } else {
@@ -1146,9 +1143,8 @@ impl Render for DemoView {
                             })),
                     )
                     .child(
-                        A11y(Button::new("ask"))
+                        Button::new("ask")
                             .accessibility_id("ask")
-                            .0
                             .label("Ask")
                             .on_click(
                                 cx.listener(|view: &mut Self, _, window, cx| view.ask(window, cx)),
@@ -1167,17 +1163,15 @@ impl Render for DemoView {
                         .test_support(),
                     )
                     .child(
-                        A11y(Button::new("zoom"))
+                        Button::new("zoom")
                             .accessibility_id("zoom")
-                            .0
                             .label(format!("Zoom {}", self.zoom)),
                     )
                     // An external file drop target, last so the others keep their positions;
                     // its label shows a drag over it, and the state line what it received.
                     .child(
-                        A11y(Button::new("files"))
+                        Button::new("files")
                             .accessibility_id("files")
-                            .0
                             .label(match (&self.file_drops, self.file_hovering) {
                                 (_, true) => "Files over".to_string(),
                                 (Some(paths), false) => format!("Files: {}", paths.len()),
@@ -1211,9 +1205,8 @@ impl Render for DemoView {
                     // A width-dependent readout for `resize`, after the drop target so the
                     // others keep their positions.
                     .child(
-                        A11y(Button::new("viewport"))
+                        Button::new("viewport")
                             .accessibility_id("viewport")
-                            .0
                             .label(format!("Viewport {}x{}", self.viewport.0, self.viewport.1)),
                     ),
             )
@@ -1228,15 +1221,13 @@ impl Render for DemoView {
                         .gap(px(8.))
                         .when_some(self.listing.clone(), |this, names| {
                             this.child(
-                                A11y(Button::new("listing"))
+                                Button::new("listing")
                                     .accessibility_id("listing")
-                                    .0
                                     .label(format!("listing: {names}")),
                             )
                             .child(
-                                A11y(Button::new("touch"))
+                                Button::new("touch")
                                     .accessibility_id("touch")
-                                    .0
                                     .label("Touch")
                                     .on_click(cx.listener(|view: &mut Self, _, _, _| {
                                         if let Some(dir) = &view.dir {
@@ -1248,9 +1239,8 @@ impl Render for DemoView {
                         })
                         .when(self.fetch_url.is_some(), |this| {
                             this.child(
-                                A11y(Button::new("fetch"))
+                                Button::new("fetch")
                                     .accessibility_id("fetch")
-                                    .0
                                     .label("Fetch")
                                     .on_click(
                                         cx.listener(|view: &mut Self, _, _, cx| view.fetch(cx)),
@@ -1259,9 +1249,8 @@ impl Render for DemoView {
                         })
                         .when_some(self.fetched.clone(), |this, text| {
                             this.child(
-                                A11y(Button::new("fetched"))
+                                Button::new("fetched")
                                     .accessibility_id("fetched")
-                                    .0
                                     .label(text),
                             )
                         }),
@@ -1270,9 +1259,8 @@ impl Render for DemoView {
             // Only with `--show-data`, so other trees and screenshots stay unchanged.
             .when_some(self.data_reused, |this, reused| {
                 this.child(
-                    A11y(Button::new("data"))
+                    Button::new("data")
                         .accessibility_id("data")
-                        .0
                         .label(if reused {
                             "data: reused"
                         } else {
@@ -1287,9 +1275,8 @@ impl Render for DemoView {
                     WindowAppearance::Light | WindowAppearance::VibrantLight
                 );
                 this.child(
-                    A11y(Button::new("appearance"))
+                    Button::new("appearance")
                         .accessibility_id("appearance")
-                        .0
                         .label(if light {
                             "Appearance light"
                         } else {
@@ -1299,18 +1286,16 @@ impl Render for DemoView {
             })
             .when_some(self.prompt_error.clone(), |this, error| {
                 this.child(
-                    A11y(Button::new("prompt-error"))
+                    Button::new("prompt-error")
                         .accessibility_id("prompt-error")
-                        .0
                         .label(format!("Prompt error: {error}")),
                 )
             })
             // Only with `--late-paint-ms`, so other trees and screenshots stay unchanged.
             .when(self.late_paint.is_some(), |this| {
                 this.child(
-                    A11y(Button::new("repaint"))
+                    Button::new("repaint")
                         .accessibility_id("repaint")
-                        .0
                         .label(if self.repainting {
                             format!("Repaint {}...", self.repaints)
                         } else {
@@ -1322,9 +1307,8 @@ impl Render for DemoView {
             // Only with `--ticker-ms`, so other trees and screenshots stay unchanged.
             .when(self.ticker.is_some(), |this| {
                 this.child(
-                    A11y(Button::new("ticker"))
+                    Button::new("ticker")
                         .accessibility_id("ticker")
-                        .0
                         .label(self.ticker_label.clone())
                         .on_click(cx.listener(|view: &mut Self, _, _, cx| view.tick(cx))),
                 )

@@ -222,20 +222,10 @@ An element's id in session mode is its GPUI `accessibility_id`, which `.id(..)` 
 div().id("board-error").test_support().accessibility_id("board-error")
 ```
 
-Widgets without `StatefulInteractiveElement`, such as gpui-kit's `Button`, cannot take `accessibility_id` directly. Wrap them in a newtype that forwards `interactivity()` and implements `StatefulInteractiveElement`, set the id, then unwrap with `.0` to go on building the widget:
+A gpui-kit `Button` has its own `accessibility_id` builder method:
 
 ```rust
-pub struct A11y<E>(pub E);
-
-impl<E: InteractiveElement> InteractiveElement for A11y<E> {
-    fn interactivity(&mut self) -> &mut Interactivity {
-        self.0.interactivity()
-    }
-}
-
-impl<E: InteractiveElement> StatefulInteractiveElement for A11y<E> {}
-
-A11y(Button::new("open-board")).accessibility_id("open-board").0.label("Open")
+Button::new("open-board").accessibility_id("open-board").label("Open")
 ```
 
 ### gpui-pilot.toml
