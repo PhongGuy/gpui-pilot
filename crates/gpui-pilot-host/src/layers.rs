@@ -288,7 +288,7 @@ mod tests {
     use super::*;
     use crate::Authored;
     use crate::Observed;
-    use gpui_kit::accesskit::{Node, Role, Tree, TreeId, TreeUpdate};
+    use gpui_kit::accesskit::{Node, Role, TreeId, TreeInfo, TreeUpdate};
     use gpui_kit::{bounds, point, px, size};
 
     fn path(segments: &[&str]) -> Vec<ElementId> {
@@ -321,7 +321,7 @@ mod tests {
                 (main, main_node),
                 (root, root_node),
             ],
-            tree: Some(Tree::new(root)),
+            tree: Some(TreeInfo::new(root)),
             tree_id: TreeId::ROOT,
             focus: root,
         }
@@ -385,7 +385,7 @@ mod tests {
                 (b, b_node),
                 (shared, Node::new(Role::Button)),
             ],
-            tree: Some(Tree::new(root)),
+            tree: Some(TreeInfo::new(root)),
             tree_id: TreeId::ROOT,
             focus: root,
         });
@@ -444,7 +444,7 @@ mod tests {
         nodes.push((root, window));
         TreeUpdate {
             nodes,
-            tree: Some(Tree::new(root)),
+            tree: Some(TreeInfo::new(root)),
             tree_id: TreeId::ROOT,
             focus: root,
         }
