@@ -147,3 +147,12 @@ fn a_failed_answer_errors_the_pending_prompt_or_the_next_one() {
         "nothing is left pending or queued"
     );
 }
+
+#[test]
+fn text_renders_at_the_window_scale_alone() {
+    // The Linux platform reads the desktop's text scale from the portal; the pilot never
+    // reaches it, so text keeps the window scale and screenshots stay reproducible.
+    let factor =
+        with_platform(|_platform, cx| async move { cx.update(|cx| cx.text_scale_factor()) });
+    assert_eq!(factor, 1.0);
+}
