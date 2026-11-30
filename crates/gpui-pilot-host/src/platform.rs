@@ -413,6 +413,14 @@ impl Platform for PilotPlatform {
         self.inner.button_layout()
     }
 
+    fn text_scale_factor(&self) -> f32 {
+        self.inner.text_scale_factor()
+    }
+
+    fn on_text_scale_factor_change(&self, callback: Box<dyn FnMut()>) {
+        self.inner.on_text_scale_factor_change(callback)
+    }
+
     fn open_url(&self, url: &str) {
         self.record(Recorded::OpenUrl(url.to_string()));
     }

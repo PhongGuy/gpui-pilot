@@ -14,7 +14,7 @@ If something is missing, I'll say what and help get the PR over the line; a PR t
 
 ## Requirements
 
-- Linux, Rust 1.99 or newer (the `rust-version` in `Cargo.toml`) and a GPU that GPUI's wgpu renderer can use.
+- Linux, Rust 1.100 or newer (the `rust-version` in `Cargo.toml`) and a GPU that GPUI's wgpu renderer can use.
 - The system libraries CI installs, on Debian or Ubuntu:
 
 ```sh
