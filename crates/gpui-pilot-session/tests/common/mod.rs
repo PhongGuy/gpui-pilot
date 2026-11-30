@@ -44,10 +44,17 @@ pub fn uid() -> u32 {
     rustix::process::getuid().as_raw()
 }
 
-/// The cargo profile directory: this test binary sits in its `deps`.
+/// The cargo profile directory: this test binary sits in its `deps` (cargo before 1.100) or
+/// under its `build/<package>/<hash>/out` (cargo 1.100's build layout).
 pub fn target_dir() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
-    exe.parent().unwrap().parent().unwrap().to_path_buf()
+    let out = exe.parent().unwrap();
+    let up = |dir: &Path, n: usize| dir.ancestors().nth(n).unwrap().to_path_buf();
+    if out.file_name() == Some("deps".as_ref()) {
+        up(out, 1)
+    } else {
+        up(out, 4)
+    }
 }
 
 pub fn demo_path() -> PathBuf {
