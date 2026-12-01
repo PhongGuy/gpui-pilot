@@ -254,9 +254,9 @@ pub struct DemoView {
     list_scroll: UniformListScrollHandle,
     /// On `--notes-bytes N`, the window shows only a `notes` textarea seeded with N ASCII
     /// bytes at the first render, and a `secret-notes` textarea with the password role.
-    pub notes: Entity<TextareaState>,
-    pub secret_notes: Entity<TextareaState>,
-    pub notes_form: bool,
+    notes: Entity<TextareaState>,
+    secret_notes: Entity<TextareaState>,
+    notes_form: bool,
     notes_seed: Option<usize>,
 }
 
@@ -537,11 +537,6 @@ impl DemoView {
 
     pub fn secret_text(&self, cx: &App) -> String {
         self.secret.read(cx).value().to_string()
-    }
-
-    /// The `notes` textarea's length in UTF-8 bytes.
-    pub fn notes_len(&self, cx: &App) -> usize {
-        self.notes.read(cx).value().len()
     }
 
     pub fn name_text(&self, cx: &App) -> String {
@@ -1534,8 +1529,6 @@ impl DemoView {
 }
 
 impl DemoView {
-    /// A click-opened kit popover whose content (a button and an observed div) is drawn over
-    /// the observed `under-*` rows laid out below its trigger.
     /// The `--notes-bytes` layout. The seed is set once, as one value, so a megabyte costs
     /// one edit; its lines are 63 digits and a newline, to keep shaping cheap.
     fn notes_fixture(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1570,6 +1563,8 @@ impl DemoView {
             )
     }
 
+    /// A click-opened kit popover whose content (a button and an observed div) is drawn over
+    /// the observed `under-*` rows laid out below its trigger.
     fn popover_fixture(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let under = |ix: usize, cx: &mut Context<Self>| {
