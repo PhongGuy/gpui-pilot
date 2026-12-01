@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::base::Root;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::select::{Select, SelectState};
@@ -252,6 +252,12 @@ pub struct DemoView {
     pub wheels: u32,
     pub wheel_lines: f32,
     list_scroll: UniformListScrollHandle,
+    /// On `--notes-bytes N`, the window shows only a `notes` textarea seeded with N ASCII
+    /// bytes at the first render, and a `secret-notes` textarea with the password role.
+    pub notes: Entity<TextareaState>,
+    pub secret_notes: Entity<TextareaState>,
+    pub notes_form: bool,
+    notes_seed: Option<usize>,
 }
 
 /// The drag payload: dropping it on the `dropzone` button counts one drop.
@@ -393,6 +399,10 @@ impl DemoView {
             wheels: 0,
             wheel_lines: 0.,
             list_scroll: UniformListScrollHandle::new(),
+            notes: cx.new(|cx| TextareaState::new(window, cx)),
+            secret_notes: cx.new(|cx| TextareaState::new(window, cx)),
+            notes_form: false,
+            notes_seed: None,
             env: cx.new(|cx| {
                 SelectState::new(
                     vec![EnvItem("dev".into()), EnvItem("prod".into())],
@@ -424,8 +434,8 @@ impl DemoView {
 
     /// Applies the `--list`, `--popover`, `--board`, `--board-autopan`, `--board-autopan-now`,
     /// `--context-menu` and `--secret` flags and the `--dir <path>`, `--fetch <url>`,
-    /// `--board-shapes <n>`, `--render-delay-ms <n>`, `--late-paint-ms <n>`, `--ticker-ms <n>` and
-    /// `--ticker-heavy <n>` pairs from `args`;
+    /// `--board-shapes <n>`, `--render-delay-ms <n>`, `--late-paint-ms <n>`, `--ticker-ms <n>`,
+    /// `--ticker-heavy <n>` and `--notes-bytes <n>` pairs from `args`;
     /// unknown args are ignored.
     pub fn configure(&mut self, args: &[String]) {
         if args.iter().any(|arg| arg == "--list") {
@@ -478,6 +488,10 @@ impl DemoView {
                         .collect();
                     self.big_value = Some(text.into());
                 }
+                "--notes-bytes" => {
+                    self.notes_form = true;
+                    self.notes_seed = pair[1].parse().ok();
+                }
                 "--render-delay-ms" => {
                     self.render_delay = pair[1].parse().ok().map(Duration::from_millis);
                 }
@@ -523,6 +537,11 @@ impl DemoView {
 
     pub fn secret_text(&self, cx: &App) -> String {
         self.secret.read(cx).value().to_string()
+    }
+
+    /// The `notes` textarea's length in UTF-8 bytes.
+    pub fn notes_len(&self, cx: &App) -> usize {
+        self.notes.read(cx).value().len()
     }
 
     pub fn name_text(&self, cx: &App) -> String {
@@ -942,6 +961,9 @@ impl Render for DemoView {
         }
         if self.board {
             return self.board_fixture(window, cx).into_any_element();
+        }
+        if self.notes_form {
+            return self.notes_fixture(window, cx).into_any_element();
         }
         if let Some(value) = self.big_value.clone() {
             return v_flex()
@@ -1514,6 +1536,40 @@ impl DemoView {
 impl DemoView {
     /// A click-opened kit popover whose content (a button and an observed div) is drawn over
     /// the observed `under-*` rows laid out below its trigger.
+    /// The `--notes-bytes` layout. The seed is set once, as one value, so a megabyte costs
+    /// one edit; its lines are 63 digits and a newline, to keep shaping cheap.
+    fn notes_fixture(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(bytes) = self.notes_seed.take() {
+            let text: String = (0..bytes)
+                .map(|i| match i % 64 {
+                    63 => '\n',
+                    n => char::from(b'0' + (n % 10) as u8),
+                })
+                .collect();
+            self.notes
+                .update(cx, |notes, cx| notes.set_value(text, window, cx));
+        }
+        // The kit offers no masked or password-typed textarea, so the secret one
+        // declares the password role instead.
+        v_flex()
+            .size_full()
+            .child(
+                div().id("notes").test_support().child(
+                    Textarea::new(&self.notes)
+                        .accessibility_id("notes")
+                        .h(px(160.)),
+                ),
+            )
+            .child(
+                div().id("secret-notes").test_support().child(
+                    Textarea::new(&self.secret_notes)
+                        .accessibility_id("secret-notes")
+                        .role(Role::PasswordInput)
+                        .h(px(80.)),
+                ),
+            )
+    }
+
     fn popover_fixture(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let under = |ix: usize, cx: &mut Context<Self>| {
