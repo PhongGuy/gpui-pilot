@@ -285,7 +285,7 @@ Actions wait for the target to be actionable (`timeout_ms`), then for the app to
 | `tree` | List the elements, including canvas shapes an app publishes, with their paths, roles, names, values, states and bounds, optionally only `within` one element; `max_chars` shortens long runs of similar rows. The reply says whether the app settled first (`settled`) and how long that took (`settle_elapsed_ms`). |
 | `screenshot` | Capture the window, or one element, as a PNG. |
 | `click` | Click an element or point, with a button, a click count and held modifiers. |
-| `type` | Type text, optionally clicking a target first; `redact: true` keeps the text out of replies. |
+| `type` | Type text, optionally clicking a target first; `redact: true` keeps the text out of replies, as does typing into a focused input the app masks (`masked: true`). A focused multi-line input holding over 1 MiB also reads as masked, because the kit gives it no accessible value; `tree`'s `value_slice` cannot read such an input either, so read a file that large from disk. |
 | `key` | Press a keystroke such as `enter` or `ctrl-s`. |
 | `scroll` | Scroll by logical pixels or by mouse wheel notches, with held modifiers. |
 | `hover` | Move the pointer over an element or point. |
