@@ -609,3 +609,94 @@ fn a_failing_pick_answers_the_pending_prompt_and_queues_otherwise() {
         "{queued:?}"
     );
 }
+
+/// gpui-base's `FULL_ACCESSIBILITY_TEXT_LIMIT`: a multi-line input over this many UTF-8 bytes
+/// publishes no accessible value.
+const KIT_TEXT_LIMIT: usize = 1024 * 1024;
+
+/// Seeds the `--notes-bytes` fixture with `bytes`, reads the whole tree, then types one char
+/// into `target`. The masked check runs before the keys land, so it sees the seed alone.
+fn notes_typed(bytes: usize, target: &'static str) -> (Vec<gpui_pilot_protocol::Node>, Outcome) {
+    with_demo(640., 400., 1.0, move |mut h| async move {
+        h.demo.update(&mut h.cx, |demo, cx| {
+            demo.configure(&["--notes-bytes".to_string(), bytes.to_string()]);
+            cx.notify();
+        });
+        first_frame(&h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let nodes = tree_nodes(pilot.handle(whole_tree(), &mut h.cx).await);
+        let typed = Request::Type {
+            text: "z".into(),
+            target: Some(id(target)),
+            timeout_ms: 2000,
+            settle_ms: 2000,
+        };
+        (nodes, pilot.handle(typed, &mut h.cx).await)
+    })
+}
+
+/// The multi-line input under the element named `name`.
+fn text_node(nodes: &[gpui_pilot_protocol::Node], name: &str) -> gpui_pilot_protocol::Node {
+    nodes
+        .iter()
+        .find(|n| str_path(n).iter().any(|s| s == name) && n.role.is_some())
+        .unwrap_or_else(|| panic!("no `{name}` text node in {:#?}", node_summary(nodes)))
+        .clone()
+}
+
+fn node_summary(nodes: &[gpui_pilot_protocol::Node]) -> Vec<String> {
+    nodes
+        .iter()
+        .map(|n| {
+            format!(
+                "{:?} {:?} {:?}",
+                str_path(n),
+                n.role,
+                n.value.as_ref().map(String::len)
+            )
+        })
+        .collect()
+}
+
+/// A focused textarea one byte over the kit's limit has no value, so it reads as masked: the
+/// documented false positive of #71.
+#[test]
+fn a_textarea_over_the_kit_text_limit_reads_as_masked() {
+    let (nodes, typed) = notes_typed(KIT_TEXT_LIMIT + 1, "notes");
+    let notes = text_node(&nodes, "notes");
+    assert_eq!(notes.value, None, "{notes:?}");
+    assert!(
+        matches!(typed, Outcome::Ok(Reply::Type { masked: true, .. })),
+        "{typed:?}"
+    );
+}
+
+#[test]
+fn a_textarea_at_the_kit_text_limit_keeps_its_value_and_is_not_masked() {
+    let (nodes, typed) = notes_typed(KIT_TEXT_LIMIT, "notes");
+    let notes = text_node(&nodes, "notes");
+    assert_eq!(notes.value.as_ref().map(String::len), Some(KIT_TEXT_LIMIT));
+    assert!(
+        matches!(typed, Outcome::Ok(Reply::Type { masked: false, .. })),
+        "{typed:?}"
+    );
+}
+
+#[test]
+fn an_empty_textarea_is_not_masked() {
+    let (nodes, typed) = notes_typed(0, "notes");
+    assert_eq!(text_node(&nodes, "notes").value.as_deref(), Some(""));
+    assert!(
+        matches!(typed, Outcome::Ok(Reply::Type { masked: false, .. })),
+        "{typed:?}"
+    );
+}
+
+#[test]
+fn a_password_textarea_is_masked() {
+    let (_, typed) = notes_typed(0, "secret-notes");
+    assert!(
+        matches!(typed, Outcome::Ok(Reply::Type { masked: true, .. })),
+        "{typed:?}"
+    );
+}

@@ -379,6 +379,39 @@ async fn a_multi_megabyte_value_comes_back_bounded_and_sliceable() {
     assert_eq!(pilot.ok("close", json!({})).await["exit_code"], json!(0));
 }
 
+/// A textarea one byte over gpui-base's 1 MiB accessibility limit has no value: typing into it
+/// reads as masked, and `value_slice` has nothing to cut, so the node comes back unchanged.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_textarea_over_the_kit_limit_types_masked_and_has_no_value_to_slice() {
+    let pilot = Pilot::start(Some(&config())).await;
+    let mut launch = launch_args();
+    launch["args"] = json!(["--notes-bytes", (1024 * 1024 + 1).to_string()]);
+    pilot.ok("launch", launch).await;
+    let typed = pilot
+        .ok("type", json!({"text": "z", "target": id("notes")}))
+        .await;
+    assert_eq!(typed["masked"], json!(true), "{typed}");
+
+    // The text node is the kit's editor inside the `notes` frame, the one carrying a role.
+    let in_notes = |tree: &Value| {
+        tree["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| {
+                n["path"].as_array().unwrap().contains(&json!("notes")) && n.get("role").is_some()
+            })
+            .unwrap_or_else(|| panic!("no text node under `notes`: {tree}"))
+            .clone()
+    };
+    let text = in_notes(&pilot.ok("tree", json!({})).await);
+    assert!(text.get("value").is_none(), "{text}");
+    let slice = json!({"within": {"id": text["path"]}, "value_slice": {"offset": 0, "length": 12}});
+    let sliced = in_notes(&pilot.ok("tree", slice).await);
+    assert_eq!(sliced, text);
+    assert_eq!(pilot.ok("close", json!({})).await["exit_code"], json!(0));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn select_rows_are_clicked_by_an_id_suffix() {
     let pilot = Pilot::start(Some(&config())).await;
