@@ -431,7 +431,21 @@ struct Agent {
     refresh_mhz: u32,
     /// Set once settle has logged that the app's CPU time is unreadable, so it logs only once.
     cpu_unreadable_logged: bool,
+    /// The drag whose button is still down between calls (`Drag { hold }` to `DragOn`).
+    held: Option<Held>,
+    /// Set when a restart released a hold, so the next idle `DragOn` says why; any `Drag` clears it.
+    released_by_restart: bool,
 }
+
+/// A held drag: its button, the element it started on, and where the pointer rests.
+#[derive(Clone)]
+struct Held {
+    button: MouseButton,
+    from: Node,
+    at: (f32, f32),
+}
+
+const HELD: &str = "a button is held; release it with drag";
 
 impl Agent {
     /// Starts the session, spawns the app, fills the output with its window, waits for a
@@ -466,6 +480,8 @@ impl Agent {
             client: Rect::new(0., 0., 0., 0.),
             refresh_mhz,
             cpu_unreadable_logged: false,
+            held: None,
+            released_by_restart: false,
         };
         agent.session.wait_window(pid, BRING_UP)?;
         agent.adopt(pid, None)?;
@@ -561,6 +577,13 @@ impl Agent {
             Err(error) => {
                 eprintln!("gpui-pilot session-agent: watching pid {successor}: {error}");
                 return false;
+            }
+        }
+        // The old app took the press with it; let the button up in EIS so the successor starts clean.
+        if let Some(held) = self.held.take() {
+            self.released_by_restart = true;
+            if let Err(error) = self.session.release(held.button) {
+                eprintln!("gpui-pilot session-agent: releasing the held button: {error}");
             }
         }
         match self.adopt(successor, Some(deadline)) {
@@ -694,6 +717,13 @@ impl Agent {
                 answer(&mut writer, frame.id, Outcome::Ok(Reply::Closed));
                 return self.close();
             }
+            if matches!(frame.request, Request::CloseWindow { .. }) && self.held.is_some() {
+                let error = PilotError::new(ErrorCode::InvalidArgument, HELD);
+                if !answer(&mut writer, frame.id, Outcome::Err(error)) {
+                    return ExitCode::from(1);
+                }
+                continue;
+            }
             if let Request::CloseWindow {
                 timeout_ms,
                 settle_ms,
@@ -746,6 +776,29 @@ impl Agent {
 
     fn handle(&mut self, request: Request) -> Result<Reply, Failure> {
         let ms = Duration::from_millis;
+        // Anything that moves the pointer would tell the app the button is up, so it is refused
+        // before any input while a drag is held; a path answer clicks the portal's location edit.
+        if self.held.is_some()
+            && matches!(
+                request,
+                Request::Click { .. }
+                    | Request::Hover { .. }
+                    | Request::Scroll { .. }
+                    | Request::Drop { .. }
+                    | Request::Resize { .. }
+                    | Request::Type {
+                        target: Some(_),
+                        ..
+                    }
+                    | Request::Drag { .. }
+                    | Request::PickFile {
+                        answer: PickAnswer::Paths(_),
+                        ..
+                    }
+            )
+        {
+            return Err(invalid(HELD.into()));
+        }
         match request {
             Request::Click {
                 target,
@@ -847,29 +900,95 @@ impl Agent {
                 steps,
                 button,
                 modifiers,
-                hold: _,
+                hold,
                 timeout_ms,
                 settle_ms,
             } => {
+                self.released_by_restart = false;
                 // Resolve the drop end first, only observing it, so a missing target refuses
-                // before the source is pressed.
+                // before the source is pressed. A held drag skips the release and leaves the
+                // button down for `DragOn`; the server refuses modifiers with `hold`.
                 let end = self.act(&to, timeout_ms, false, |_, _, _| Ok(()))?;
                 let end_at = end.at;
+                let steps = steps.clamp(1, 100);
                 let start = self.act(&from, timeout_ms, true, |session, pid, at| {
-                    session.drag(pid, at, end_at, steps.clamp(1, 100), button, &modifiers)
+                    if hold {
+                        session.hold(pid, at, end_at, steps, button)
+                    } else {
+                        session.drag(pid, at, end_at, steps, button, &modifiers)
+                    }
                 })?;
+                if hold {
+                    self.held = Some(Held {
+                        button,
+                        from: start.node.clone(),
+                        at: end_at,
+                    });
+                }
                 let settled = self.settle(ms(settle_ms));
                 Ok(Reply::Drag {
                     from: start.node,
                     to: end.node,
-                    held: false,
+                    held: hold,
                     settled,
                 })
             }
-            Request::DragOn { .. } => Err(Failure::Pilot(PilotError::new(
-                ErrorCode::Unsupported,
-                "held drags are not implemented yet",
-            ))),
+            Request::DragOn {
+                to,
+                steps,
+                button,
+                hold,
+                timeout_ms,
+                settle_ms,
+            } => {
+                let Some(held) = self.held.clone() else {
+                    let restarted = if self.released_by_restart {
+                        " (the app restarted and the hold was released)"
+                    } else {
+                        ""
+                    };
+                    return Err(invalid(format!(
+                        "no button is held; start a drag with from and hold: true{restarted}"
+                    )));
+                };
+                if button.is_some_and(|button| button != held.button) {
+                    return Err(invalid(format!(
+                        "the held button is {:?}, not {button:?}",
+                        held.button
+                    )));
+                }
+                // The end is only observed, so a failure here sends nothing and keeps the hold;
+                // an omitted `to` names the element under the resting pointer.
+                let to = to.unwrap_or(Target::Point {
+                    x: held.at.0,
+                    y: held.at.1,
+                });
+                let end = self.act(&to, timeout_ms, false, |_, _, _| Ok(()))?;
+                // Once input is sent the hold ends unless the moves succeed with `hold`;
+                // `drag_on` releases on a failed move.
+                self.held = None;
+                self.session.drag_on(
+                    self.app.pid(),
+                    held.at,
+                    end.at,
+                    steps.clamp(1, 100),
+                    held.button,
+                    !hold,
+                )?;
+                if hold {
+                    self.held = Some(Held {
+                        at: end.at,
+                        ..held.clone()
+                    });
+                }
+                let settled = self.settle(ms(settle_ms));
+                Ok(Reply::Drag {
+                    from: held.from,
+                    to: end.node,
+                    held: hold,
+                    settled,
+                })
+            }
             // A data-device drag has no EIS or portal path into the private session yet.
             Request::Drop { .. } => Err(Failure::Pilot(PilotError::new(
                 ErrorCode::Unsupported,

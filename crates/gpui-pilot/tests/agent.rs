@@ -1232,3 +1232,159 @@ fn a_failing_pick_is_unsupported_in_session_mode_and_waits_for_no_dialog() {
     );
     assert_eq!(agent.ok(Request::Close), Reply::Closed);
 }
+
+fn drag_on(to: Option<Target>, hold: bool) -> Request {
+    Request::DragOn {
+        to,
+        steps: 3,
+        button: None,
+        hold,
+        timeout_ms: 5000,
+        settle_ms: 1000,
+    }
+}
+
+/// A board handle dragged with `hold`, so the button stays down after the reply.
+fn held_board_drag(to: Target) -> Request {
+    Request::Drag {
+        from: id("handle-1-se"),
+        to,
+        steps: 5,
+        button: gpui_pilot_protocol::MouseButton::Left,
+        modifiers: Vec::new(),
+        hold: true,
+        timeout_ms: 5000,
+        settle_ms: 1000,
+    }
+}
+
+#[test]
+fn a_session_drag_held_across_escape_commits_nothing() {
+    if !session_tests() {
+        return;
+    }
+    let (mut agent, hello) = Agent::start_with_args(PROTOCOL_VERSION, &[], &["--board"]);
+    assert!(
+        matches!(hello, Outcome::Ok(Reply::Hello { .. })),
+        "{hello:?}"
+    );
+    let Reply::Tree { nodes, .. } = agent.ok(tree(None, Some(id("handle-1-se")), 15_000)) else {
+        panic!("not a tree")
+    };
+    let handle = nodes
+        .iter()
+        .find(|n| n.id.as_deref() == Some("handle-1-se"))
+        .unwrap()
+        .bounds
+        .clone();
+    let to = Target::Point {
+        x: handle.x + 80.,
+        y: handle.y + 40.,
+    };
+    let started = agent.ok(held_board_drag(to.clone()));
+    assert!(
+        matches!(started, Reply::Drag { held: true, .. }),
+        "{started:?}"
+    );
+
+    // Answering the portal clicks over EIS, so a path answer is refused while held.
+    let pick = agent.err(Request::PickFile {
+        answer: PickAnswer::Paths(vec!["/tmp/x".into()]),
+        settle_ms: 0,
+        timeout_ms: Some(0),
+    });
+    assert_eq!(pick.code, ErrorCode::InvalidArgument, "{pick:?}");
+    let close = agent.err(Request::CloseWindow {
+        timeout_ms: 0,
+        settle_ms: 0,
+    });
+    assert!(close.message.contains("a button is held"), "{close:?}");
+    for request in [
+        click(to.clone(), 0),
+        Request::Hover {
+            target: to.clone(),
+            timeout_ms: 0,
+            settle_ms: 0,
+        },
+        Request::Resize {
+            width: 900.,
+            height: 600.,
+            settle_ms: 0,
+        },
+        Request::Type {
+            text: "a".into(),
+            target: Some(to.clone()),
+            timeout_ms: 0,
+            settle_ms: 0,
+        },
+        held_board_drag(to.clone()),
+    ] {
+        let refused = agent.err(request);
+        assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
+        assert!(refused.message.contains("a button is held"), "{refused:?}");
+    }
+
+    agent.ok(Request::Key {
+        keys: "escape".into(),
+        settle_ms: 500,
+    });
+    agent.wait_state("clicks=0 name=\"\" resized=0 cancelled=1 moved=left");
+    let released = agent.ok(drag_on(None, false));
+    assert!(
+        matches!(released, Reply::Drag { held: false, .. }),
+        "{released:?}"
+    );
+    let idle = agent.err(drag_on(None, false));
+    assert!(idle.message.contains("no button is held"), "{idle:?}");
+
+    // A second hold continued to a new point and released commits the resize.
+    agent.ok(held_board_drag(Target::Point {
+        x: handle.x + 40.,
+        y: handle.y + 20.,
+    }));
+    agent.ok(drag_on(
+        Some(Target::Point {
+            x: handle.x + 60.,
+            y: handle.y + 30.,
+        }),
+        false,
+    ));
+    agent.wait_state("clicks=0 name=\"\" resized=1 cancelled=1 moved=left");
+    assert_eq!(agent.ok(Request::Close), Reply::Closed);
+}
+
+#[test]
+fn a_restart_while_held_releases_the_button_and_says_so() {
+    if !session_tests() {
+        return;
+    }
+    let (mut agent, _) = Agent::start_with(PROTOCOL_VERSION, &["PILOT_DEMO_RESTART=1"]);
+    agent.wait_state("opened");
+    let started = agent.ok(Request::Drag {
+        from: id("count"),
+        to: id("count"),
+        steps: 1,
+        button: gpui_pilot_protocol::MouseButton::Left,
+        modifiers: Vec::new(),
+        hold: true,
+        timeout_ms: 5000,
+        settle_ms: 500,
+    });
+    assert!(
+        matches!(started, Reply::Drag { held: true, .. }),
+        "{started:?}"
+    );
+    std::fs::write(agent.dir.path().join("data/restart"), "").unwrap();
+    agent.wait_state("restarting");
+    agent.wait_state("opened");
+    agent.ok(tree(None, Some(id("count")), 15_000));
+    let idle = agent.err(drag_on(None, false));
+    assert!(idle.message.contains("no button is held"), "{idle:?}");
+    assert!(idle.message.contains("restarted"), "{idle:?}");
+    // The successor takes clicks again, so nothing is left held.
+    assert!(matches!(
+        agent.ok(click(id("count"), 5000)),
+        Reply::Click { .. }
+    ));
+    assert_eq!(agent.ok(Request::Close), Reply::Closed);
+}
