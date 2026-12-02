@@ -1389,3 +1389,73 @@ fn inner_paste_stress() {
     demo.wait_state(&format!("clicks=0 name={text:?}"));
     println!("paste stress ok");
 }
+
+#[test]
+fn a_key_reaches_the_app_while_a_drag_holds_the_button() {
+    outer("inner_held_drag", "held ok");
+}
+
+#[test]
+#[ignore = "runs inside the sandbox through a_key_reaches_the_app_while_a_drag_holds_the_button"]
+fn inner_held_drag() {
+    if !inner() {
+        return;
+    }
+    let mut session = Session::start(OUTPUT).unwrap();
+    let demo = Demo::spawn_args(&["--board"]);
+    session
+        .wait_window(demo.pid(), Duration::from_secs(15))
+        .unwrap();
+    session
+        .place(demo.pid(), Rect::new(0., 0., 1280., 800.))
+        .unwrap();
+    let nodes = settled_tree(&mut session, demo.pid(), |nodes| {
+        nodes.iter().any(|n| n.id.as_deref() == Some("handle-1-se"))
+    });
+    let handle = nodes
+        .iter()
+        .find(|n| n.id.as_deref() == Some("handle-1-se"))
+        .unwrap()
+        .bounds
+        .clone();
+    let from = (handle.x + handle.w / 2., handle.y + handle.h / 2.);
+    let to = (from.0 + 80., from.1 + 40.);
+
+    session
+        .hold(demo.pid(), from, to, 5, MouseButton::Left)
+        .unwrap();
+    demo.wait_state("clicks=0 name=\"\" resized=0 cancelled=0 moved=left");
+    session.keys("escape").unwrap();
+    demo.wait_state("clicks=0 name=\"\" resized=0 cancelled=1 moved=left");
+    session
+        .drag_on(
+            demo.pid(),
+            to,
+            (to.0 + 10., to.1),
+            2,
+            MouseButton::Left,
+            true,
+        )
+        .unwrap();
+    let after = demo.lines_for(Duration::from_millis(500));
+    assert!(after.iter().all(|l| !l.contains("resized=1")), "{after:?}");
+
+    session
+        .hold(demo.pid(), from, to, 5, MouseButton::Left)
+        .unwrap();
+    session
+        .drag_on(demo.pid(), to, to, 1, MouseButton::Left, false)
+        .unwrap();
+    session
+        .drag_on(
+            demo.pid(),
+            to,
+            (to.0 + 20., to.1),
+            2,
+            MouseButton::Left,
+            true,
+        )
+        .unwrap();
+    demo.wait_state("clicks=0 name=\"\" resized=1 cancelled=1 moved=left");
+    println!("held ok");
+}
