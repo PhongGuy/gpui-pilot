@@ -224,6 +224,23 @@ impl PilotWindow {
         self.0.borrow().last_wake
     }
 
+    /// Calls `f` with the input handler GPUI installed for the focused element, as a platform's
+    /// input-method client does, and puts it back (over any handler installed meanwhile);
+    /// `None` when nothing focused takes text. Call it outside any GPUI update: inside one the
+    /// handler's calls do nothing.
+    pub fn with_input_handler<R>(
+        &self,
+        f: impl FnOnce(&mut PlatformInputHandler) -> R,
+    ) -> Option<R> {
+        // Taken in its own statement: the kit's handler calls back into this window, so no
+        // borrow may be held while `f` runs.
+        let taken = self.0.borrow_mut().input_handler.take();
+        let mut handler = taken?;
+        let result = f(&mut handler);
+        self.0.borrow_mut().input_handler = Some(handler);
+        Some(result)
+    }
+
     /// The prompt waiting for an answer, if any.
     pub fn pending_dialog(&self) -> Option<Dialog> {
         self.0
