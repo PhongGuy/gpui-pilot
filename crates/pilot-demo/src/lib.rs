@@ -19,11 +19,11 @@ use gpui_kit::component::{TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Bounds, DragMoveEvent, ElementId, Entity, ExternalPaths, GlobalElementId,
-    InspectorElementId, Interactivity, LayoutId, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, PromptLevel, Role, ScrollDelta,
-    ScrollEvent, TestSupportExt as _, UniformListScrollHandle, Window, WindowAppearance,
-    WindowDecorations, WindowHandle, WindowOptions, accesskit, canvas, div, fill, point, px, rgb,
-    size, uniform_list,
+    InspectorElementId, Interactivity, KeyDownEvent, LayoutId, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, PromptLevel, Role,
+    ScrollDelta, ScrollEvent, TestSupportExt as _, UniformListScrollHandle, Window,
+    WindowAppearance, WindowDecorations, WindowHandle, WindowOptions, accesskit, canvas, div, fill,
+    point, px, rgb, size, uniform_list,
 };
 
 gpui_kit::actions!(pilot_demo, [Pick]);
@@ -222,7 +222,14 @@ pub struct DemoView {
     board_clip: bool,
     board_autopan_armed: bool,
     board_autopan: Option<Instant>,
-    resizing: Option<usize>,
+    /// The shape being resized and its size at the press, restored on Escape.
+    resizing: Option<(usize, (f32, f32))>,
+    /// Resizes committed by a left release and cancelled by Escape, and the pressed button
+    /// the last resize move carried; the board takes focus on a handle press for Escape.
+    resized: u32,
+    cancelled: u32,
+    moved: Option<&'static str>,
+    board_focus: gpui_kit::FocusHandle,
     board_origin: Rc<Cell<gpui_kit::Point<Pixels>>>,
     /// On `--popover`, the window shows only a click-opened kit popover over observed rows.
     pub popover: bool,
@@ -381,6 +388,10 @@ impl DemoView {
             board_autopan_armed: false,
             board_autopan: None,
             resizing: None,
+            resized: 0,
+            cancelled: 0,
+            moved: None,
+            board_focus: cx.focus_handle(),
             board_origin: Rc::new(Cell::new(gpui_kit::Point::default())),
             popover: false,
             pop_clicks: 0,
@@ -595,6 +606,12 @@ impl DemoView {
             line.push_str(&format!(
                 " wheels={} lines={}",
                 self.wheels, self.wheel_lines
+            ));
+        }
+        if let Some(button) = self.moved {
+            line.push_str(&format!(
+                " resized={} cancelled={} moved={button}",
+                self.resized, self.cancelled
             ));
         }
         line
@@ -1457,11 +1474,16 @@ impl DemoView {
                             b.push_child(id, node);
                         }
                     })
+                    .track_focus(&self.board_focus)
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|view: &mut Self, event: &MouseDownEvent, _, cx| {
+                        cx.listener(|view: &mut Self, event: &MouseDownEvent, window, cx| {
                             match view.board_hit(event.position) {
-                                Some(BoardHit::Handle(i)) => view.resizing = Some(i),
+                                Some(BoardHit::Handle(i)) => {
+                                    let s = &view.shapes[i];
+                                    view.resizing = Some((i, (s.w, s.h)));
+                                    view.board_focus.focus(window, cx);
+                                }
                                 Some(BoardHit::Shape(i)) => {
                                     view.shapes[i].selected = !view.shapes[i].selected
                                 }
@@ -1472,7 +1494,14 @@ impl DemoView {
                     )
                     .on_mouse_move(
                         cx.listener(|view: &mut Self, event: &MouseMoveEvent, _, cx| {
-                            let Some(i) = view.resizing else { return };
+                            let Some((i, _)) = view.resizing else { return };
+                            view.moved = Some(match event.pressed_button {
+                                Some(MouseButton::Left) => "left",
+                                Some(MouseButton::Right) => "right",
+                                Some(MouseButton::Middle) => "middle",
+                                Some(MouseButton::Navigate(_)) => "navigate",
+                                None => "none",
+                            });
                             let (origin, pan) = (view.board_origin.get(), view.pan);
                             let shape = &mut view.shapes[i];
                             shape.w =
@@ -1486,10 +1515,22 @@ impl DemoView {
                         MouseButton::Left,
                         cx.listener(|view: &mut Self, _: &MouseUpEvent, _, cx| {
                             if view.resizing.take().is_some() {
+                                view.resized += 1;
                                 cx.notify();
                             }
                         }),
                     )
+                    // Escape cancels a resize in flight, so the release that follows commits nothing.
+                    .on_key_down(cx.listener(|view: &mut Self, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key != "escape" {
+                            return;
+                        }
+                        if let Some((i, (w, h))) = view.resizing.take() {
+                            (view.shapes[i].w, view.shapes[i].h) = (w, h);
+                            view.cancelled += 1;
+                            cx.notify();
+                        }
+                    }))
                     // The canvas fills the board, so its prepaint origin is the board's corner for
                     // the hit test; it paints shapes, then handles, in push order.
                     .child(

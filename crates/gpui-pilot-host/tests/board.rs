@@ -11,7 +11,10 @@ use gpui_kit::accesskit::{Node, NodeId, Rect};
 use gpui_kit::base::test_support::snapshots;
 use gpui_kit::{AppContext as _, Bounds, ElementId, Pixels, Point, point, px};
 use gpui_pilot_host::Pilot;
-use gpui_pilot_host::{click_events, dispatch_events, node_id, settle};
+use gpui_pilot_host::{
+    click_events, dispatch_events, dispatch_keystrokes, drag_move, drag_press, drag_release,
+    hover_events, node_id, parse_keys, settle,
+};
 use gpui_pilot_protocol::{
     ErrorCode, MouseButton, Node as WireNode, Outcome, Reply, Request, Segment, Target,
 };
@@ -353,4 +356,104 @@ fn a_fully_covered_shape_is_occluded_by_the_shape_drawn_over_it() {
     assert_eq!(error.code, ErrorCode::Occluded);
     assert_eq!(error.hit.as_ref().and_then(own), Some("shape-4"));
     assert!(!under && !over, "no input was sent");
+}
+
+/// Dispatches raw `events` in one update and settles.
+async fn raw(h: &mut Harness, events: Vec<gpui_kit::PlatformInput>) {
+    h.cx.update_window(h.window.into(), |_, window, cx| {
+        dispatch_events(window, cx, events)
+    })
+    .expect("the demo window is open");
+    let window = h.pilot_window();
+    settle(&h.platform, &window, &h.cx, Duration::from_secs(2)).await;
+}
+
+/// Sends `keys` as keystrokes to the focused element and settles.
+async fn keys(h: &mut Harness, keys: &str) {
+    let keys = parse_keys(keys).expect("valid keys");
+    h.cx.update_window(h.window.into(), |_, window, cx| {
+        dispatch_keystrokes(window, cx, keys)
+    })
+    .expect("the demo window is open");
+    let window = h.pilot_window();
+    settle(&h.platform, &window, &h.cx, Duration::from_secs(2)).await;
+}
+
+fn size_and_line(h: &Harness, id: &str) -> ((f32, f32), String) {
+    h.demo.read_with(&h.cx, |d, cx| {
+        let s = d.shape(id).expect("a board shape");
+        ((s.w, s.h), d.state_line(cx))
+    })
+}
+
+#[test]
+fn escape_during_a_handle_drag_restores_the_shape_and_the_release_commits_nothing() {
+    let (grown, (size, line)) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_board(&mut h).await;
+        let (_, board) = board_of(&mut h);
+        let at = |x: f32, y: f32| point(board.origin.x + px(x), board.origin.y + px(y));
+        let left = gpui_kit::MouseButton::Left;
+        // handle-1-se is centred on shape-1's corner, board (220, 160).
+        raw(&mut h, drag_press(at(220., 160.), left, Default::default())).await;
+        raw(
+            &mut h,
+            vec![drag_move(at(300., 200.), left, Default::default())],
+        )
+        .await;
+        let grown = size_and_line(&h, "shape-1").0;
+        keys(&mut h, "escape").await;
+        raw(
+            &mut h,
+            drag_release(at(300., 200.), left, Default::default()),
+        )
+        .await;
+        (grown, size_and_line(&h, "shape-1"))
+    });
+    assert_eq!(grown, (280., 180.), "the resize is live while held");
+    assert_eq!(size, (200., 140.), "Escape restores the size");
+    assert!(
+        line.ends_with(" resized=0 cancelled=1 moved=left"),
+        "{line}"
+    );
+}
+
+#[test]
+fn releasing_a_handle_drag_commits_once_and_a_buttonless_move_reads_none() {
+    let ((size, line), before) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_board(&mut h).await;
+        let before = size_and_line(&h, "shape-1").1;
+        let (_, board) = board_of(&mut h);
+        let at = |x: f32, y: f32| point(board.origin.x + px(x), board.origin.y + px(y));
+        let left = gpui_kit::MouseButton::Left;
+        raw(&mut h, drag_press(at(220., 160.), left, Default::default())).await;
+        raw(
+            &mut h,
+            vec![drag_move(at(300., 200.), left, Default::default())],
+        )
+        .await;
+        raw(
+            &mut h,
+            drag_release(at(300., 200.), left, Default::default()),
+        )
+        .await;
+        let committed = size_and_line(&h, "shape-1");
+        assert!(
+            committed.1.ends_with(" resized=1 cancelled=0 moved=left"),
+            "{}",
+            committed.1
+        );
+        // A second resize whose move carries no button reads as `none`.
+        raw(&mut h, drag_press(at(300., 200.), left, Default::default())).await;
+        raw(&mut h, hover_events(at(310., 210.))).await;
+        (size_and_line(&h, "shape-1"), before)
+    });
+    assert!(
+        !before.contains("resized="),
+        "no suffix before a resize: {before}"
+    );
+    assert_eq!(size, (290., 190.));
+    assert!(
+        line.ends_with(" resized=1 cancelled=0 moved=none"),
+        "{line}"
+    );
 }
