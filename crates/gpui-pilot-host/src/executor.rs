@@ -950,8 +950,6 @@ impl Pilot {
     }
 }
 
-/// Runs `f` on the window inside one app update; a closed window or a quitting app is
-/// `NotRunning`. `update_window` leaves the root view unleased, so dispatch can redraw it.
 /// The modifiers among `held` keys.
 fn modifiers_of(held: &[Keystroke]) -> Modifiers {
     held.iter()
@@ -1045,6 +1043,8 @@ fn held_events(
     Ok((next, events))
 }
 
+/// Runs `f` on the window inside one app update; a closed window or a quitting app is
+/// `NotRunning`. `update_window` leaves the root view unleased, so dispatch can redraw it.
 fn on_window<T>(
     window: &PilotWindow,
     cx: &mut AsyncApp,

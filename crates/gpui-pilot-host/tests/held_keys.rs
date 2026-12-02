@@ -346,3 +346,75 @@ fn a_release_passes_a_pending_prompt_but_a_hold_does_not() {
     assert!(held_of(&released).is_empty());
     assert_eq!(code_of(&held), ErrorCode::Occluded);
 }
+
+#[test]
+fn cmd_and_win_are_held_as_super() {
+    let (cmd, win) = with_demo(640., 400., 1.0, |mut h| async move {
+        first_frame(&h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let cmd = held_of(
+            &pilot
+                .handle(key("cmd", Some(KeyPhase::Down)), &mut h.cx)
+                .await,
+        );
+        held_of(
+            &pilot
+                .handle(key("super", Some(KeyPhase::Up)), &mut h.cx)
+                .await,
+        );
+        let win = held_of(
+            &pilot
+                .handle(key("win", Some(KeyPhase::Down)), &mut h.cx)
+                .await,
+        );
+        (cmd, win)
+    });
+    assert_eq!(cmd, ["super"]);
+    assert_eq!(win, ["super"]);
+}
+
+#[test]
+fn an_untargeted_type_is_refused_while_keys_are_held() {
+    let typed = with_demo(640., 400., 1.0, |mut h| async move {
+        first_frame(&h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        held_of(
+            &pilot
+                .handle(key("shift", Some(KeyPhase::Down)), &mut h.cx)
+                .await,
+        );
+        let request = Request::Type {
+            text: "hi".into(),
+            target: None,
+            timeout_ms: 1000,
+            settle_ms: 0,
+        };
+        pilot.handle(request, &mut h.cx).await
+    });
+    assert!(
+        matches!(&typed, Outcome::Err(e) if e.code == ErrorCode::InvalidArgument
+        && e.message.contains("keys are held; release them with key")),
+        "{typed:?}"
+    );
+}
+
+#[test]
+fn a_full_press_of_alt_returns_to_the_held_shift() {
+    let (mods, held) = with_demo(640., 400., 1.0, |mut h| async move {
+        first_frame(&h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        held_of(
+            &pilot
+                .handle(key("shift", Some(KeyPhase::Down)), &mut h.cx)
+                .await,
+        );
+        let held = held_of(&pilot.handle(key("alt", None), &mut h.cx).await);
+        let mods = h.window.update(&mut h.cx, |_, w, _| w.modifiers()).unwrap();
+        (mods, held)
+    });
+    assert!(
+        mods.shift && !mods.alt && !mods.control && !mods.platform,
+        "{mods:?}"
+    );
+    assert_eq!(held, ["shift"]);
+}
