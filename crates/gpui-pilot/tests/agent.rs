@@ -1294,6 +1294,7 @@ fn a_session_drag_held_across_escape_commits_nothing() {
         timeout_ms: Some(0),
     });
     assert_eq!(pick.code, ErrorCode::InvalidArgument, "{pick:?}");
+    assert!(pick.message.contains("a button is held"), "{pick:?}");
     let close = agent.err(Request::CloseWindow {
         timeout_ms: 0,
         settle_ms: 0,
@@ -1386,5 +1387,6 @@ fn a_restart_while_held_releases_the_button_and_says_so() {
         agent.ok(click(id("count"), 5000)),
         Reply::Click { .. }
     ));
+    agent.wait_state("clicks=1 name=\"\"");
     assert_eq!(agent.ok(Request::Close), Reply::Closed);
 }
