@@ -58,7 +58,13 @@ fn board_of(h: &mut Harness) -> (Vec<ElementId>, Bounds<Pixels>) {
 
 /// Clicks `at` (window coordinates) with raw events, bypassing the pilot's resolution.
 async fn press_at(h: &mut Harness, at: Point<Pixels>) {
-    let events = click_events(at, gpui_kit::MouseButton::Left, 1, Default::default());
+    let events = click_events(
+        at,
+        gpui_kit::MouseButton::Left,
+        1,
+        Default::default(),
+        Default::default(),
+    );
     h.cx.update_window(h.window.into(), |_, window, cx| {
         dispatch_events(window, cx, events)
     })
@@ -405,7 +411,7 @@ fn escape_during_a_handle_drag_restores_the_shape_and_the_release_commits_nothin
         keys(&mut h, "escape").await;
         raw(
             &mut h,
-            drag_release(at(300., 200.), left, Default::default()),
+            drag_release(at(300., 200.), left, Default::default(), Default::default()),
         )
         .await;
         (grown, size_and_line(&h, "shape-1"))
@@ -434,7 +440,7 @@ fn releasing_a_handle_drag_commits_once_and_a_buttonless_move_reads_none() {
         .await;
         raw(
             &mut h,
-            drag_release(at(300., 200.), left, Default::default()),
+            drag_release(at(300., 200.), left, Default::default(), Default::default()),
         )
         .await;
         let committed = size_and_line(&h, "shape-1");
@@ -447,7 +453,7 @@ fn releasing_a_handle_drag_commits_once_and_a_buttonless_move_reads_none() {
         );
         // A second resize whose move carries no button reads as `none`.
         raw(&mut h, drag_press(at(300., 200.), left, Default::default())).await;
-        raw(&mut h, hover_events(at(310., 210.))).await;
+        raw(&mut h, hover_events(at(310., 210.), Default::default())).await;
         (size_and_line(&h, "shape-1"), before)
     });
     assert!(

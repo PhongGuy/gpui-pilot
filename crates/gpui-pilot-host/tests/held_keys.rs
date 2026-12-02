@@ -62,7 +62,11 @@ fn the_board_logs_keys_move_modifiers_and_pans_with_space() {
         // Board (500, 250) is empty (the board is 600x300; shapes reach x 530 only above
         // y 110); the press focuses the board.
         let empty = board_at(&mut h, 500., 250.);
-        raw(&mut h, click_events(empty, left, 1, Default::default())).await;
+        raw(
+            &mut h,
+            click_events(empty, left, 1, Default::default(), Default::default()),
+        )
+        .await;
         let keys = parse_keys("ctrl-z").unwrap();
         h.cx.update_window(h.window.into(), |_, w, cx| dispatch_keystrokes(w, cx, keys))
             .unwrap();
@@ -81,7 +85,7 @@ fn the_board_logs_keys_move_modifiers_and_pans_with_space() {
         let to = point(empty.x + px(60.), empty.y + px(40.));
         raw(&mut h, drag_press(empty, left, shift)).await;
         raw(&mut h, vec![drag_move(to, left, shift)]).await;
-        raw(&mut h, drag_release(to, left, shift)).await;
+        raw(&mut h, drag_release(to, left, shift, Default::default())).await;
         let panned = line(&h);
         let size = h.demo.read_with(&h.cx, |d, _| {
             let s = d.shape("shape-1").unwrap();
@@ -255,6 +259,7 @@ fn a_full_press_folds_in_held_ctrl() {
                 gpui_kit::MouseButton::Left,
                 1,
                 Default::default(),
+                Default::default(),
             ),
         )
         .await;
@@ -417,4 +422,211 @@ fn a_full_press_of_alt_returns_to_the_held_shift() {
         "{mods:?}"
     );
     assert_eq!(held, ["shift"]);
+}
+
+fn held_drag(
+    from: Target,
+    to: Target,
+    modifiers: Vec<gpui_pilot_protocol::Modifier>,
+    hold: bool,
+) -> Request {
+    Request::Drag {
+        from,
+        to,
+        steps: 4,
+        button: MouseButton::Left,
+        modifiers,
+        hold,
+        timeout_ms: 1000,
+        settle_ms: 1000,
+    }
+}
+
+fn drag_on(to: Option<Target>, hold: bool) -> Request {
+    Request::DragOn {
+        to,
+        steps: 2,
+        button: None,
+        hold,
+        timeout_ms: 1000,
+        settle_ms: 1000,
+    }
+}
+
+fn pt(p: gpui_kit::Point<gpui_kit::Pixels>) -> Target {
+    Target::Point {
+        x: f32::from(p.x),
+        y: f32::from(p.y),
+    }
+}
+
+#[test]
+fn shift_held_reaches_every_step_of_a_held_drag() {
+    let (mid, end, mods) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_board(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        held_of(
+            &pilot
+                .handle(key("shift", Some(KeyPhase::Down)), &mut h.cx)
+                .await,
+        );
+        let a = board_at(&mut h, 300., 200.);
+        let b = board_at(&mut h, 340., 230.);
+        assert!(matches!(
+            pilot
+                .handle(
+                    held_drag(id("handle-1-se"), pt(a), Vec::new(), true),
+                    &mut h.cx
+                )
+                .await,
+            Outcome::Ok(Reply::Drag { held: true, .. })
+        ));
+        let mid = line(&h);
+        assert!(matches!(
+            pilot.handle(drag_on(Some(pt(b)), false), &mut h.cx).await,
+            Outcome::Ok(_)
+        ));
+        let end = line(&h);
+        let mods = h.window.update(&mut h.cx, |_, w, _| w.modifiers()).unwrap();
+        held_of(
+            &pilot
+                .handle(key("shift", Some(KeyPhase::Up)), &mut h.cx)
+                .await,
+        );
+        (mid, end, mods)
+    });
+    assert!(
+        mid.contains(" down=shift ") && mid.ends_with(" move_mods=shift"),
+        "{mid}"
+    );
+    assert!(
+        end.contains(" up=shift ")
+            && end.contains(" resized=1 ")
+            && end.ends_with(" move_mods=shift"),
+        "{end}"
+    );
+    assert!(
+        mods.shift,
+        "the window still sees Shift after the drag: {mods:?}"
+    );
+}
+
+#[test]
+fn own_modifiers_join_the_held_set_and_the_held_set_remains() {
+    let (line_after, mods) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_board(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        held_of(
+            &pilot
+                .handle(key("shift", Some(KeyPhase::Down)), &mut h.cx)
+                .await,
+        );
+        let a = board_at(&mut h, 300., 200.);
+        let ctrl = vec![gpui_pilot_protocol::Modifier::Ctrl];
+        assert!(matches!(
+            pilot
+                .handle(held_drag(id("handle-1-se"), pt(a), ctrl, false), &mut h.cx)
+                .await,
+            Outcome::Ok(_)
+        ));
+        let mods = h.window.update(&mut h.cx, |_, w, _| w.modifiers()).unwrap();
+        (line(&h), mods)
+    });
+    assert!(
+        line_after.contains(" down=ctrl+shift up=ctrl+shift"),
+        "{line_after}"
+    );
+    assert!(mods.shift && !mods.control, "{mods:?}");
+}
+
+#[test]
+fn space_and_a_left_drag_pan_the_board() {
+    let (pan, size) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_board(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let from = board_at(&mut h, 500., 250.);
+        let to = board_at(&mut h, 560., 290.);
+        let focus = Request::Click {
+            target: pt(from),
+            button: MouseButton::Left,
+            count: 1,
+            modifiers: Vec::new(),
+            timeout_ms: 1000,
+            settle_ms: 500,
+        };
+        assert!(matches!(
+            pilot.handle(focus, &mut h.cx).await,
+            Outcome::Ok(_)
+        ));
+        held_of(
+            &pilot
+                .handle(key("space", Some(KeyPhase::Down)), &mut h.cx)
+                .await,
+        );
+        assert!(matches!(
+            pilot
+                .handle(held_drag(pt(from), pt(to), Vec::new(), false), &mut h.cx)
+                .await,
+            Outcome::Ok(_)
+        ));
+        held_of(
+            &pilot
+                .handle(key("space", Some(KeyPhase::Up)), &mut h.cx)
+                .await,
+        );
+        h.demo.read_with(&h.cx, |d, _| {
+            (d.pan, {
+                let s = d.shape("shape-1").unwrap();
+                (s.w, s.h)
+            })
+        })
+    });
+    assert_eq!(pan, (60., 40.));
+    assert_eq!(size, (200., 140.));
+}
+
+#[test]
+fn each_continued_step_names_where_it_started() {
+    let (first, second, start_one, start_two, plain) =
+        with_demo(640., 400., 1.0, |mut h| async move {
+            open_board(&mut h).await;
+            let pilot = Pilot::new(h.platform.clone());
+            let a = board_at(&mut h, 300., 200.);
+            let b = board_at(&mut h, 340., 230.);
+            let c = board_at(&mut h, 360., 250.);
+            let first = pilot
+                .handle(
+                    held_drag(id("handle-1-se"), pt(a), Vec::new(), true),
+                    &mut h.cx,
+                )
+                .await;
+            let second = pilot.handle(drag_on(Some(pt(b)), true), &mut h.cx).await;
+            let third = pilot.handle(drag_on(Some(pt(c)), false), &mut h.cx).await;
+            let start = |o: &Outcome| match o {
+                Outcome::Ok(Reply::Drag { start, .. }) => start.clone(),
+                other => panic!("{other:?}"),
+            };
+            let plain = pilot
+                .handle(
+                    held_drag(id("handle-1-se"), pt(a), Vec::new(), false),
+                    &mut h.cx,
+                )
+                .await;
+            (
+                first,
+                second.clone(),
+                start(&second),
+                start(&third),
+                start(&plain),
+            )
+        });
+    let to = |o: &Outcome| match o {
+        Outcome::Ok(Reply::Drag { to, start, .. }) => (to.clone(), start.clone()),
+        other => panic!("{other:?}"),
+    };
+    let (first_to, first_start) = to(&first);
+    assert_eq!(first_start, None);
+    assert_eq!(start_one, Some(Box::new(first_to)));
+    assert_eq!(start_two, Some(Box::new(to(&second).0)));
+    assert_eq!(plain, None);
 }

@@ -44,12 +44,14 @@ pub struct Pilot {
     keys_held: RefCell<Vec<Keystroke>>,
 }
 
-/// A held drag: its button, the element it started on, and where the pointer rests.
+/// A held drag: its button, the element it started on, where the pointer rests, and the
+/// element the last step ended on, which the next step names as its `start`.
 #[derive(Clone)]
 struct Held {
     button: MouseButton,
     from: Node,
     at: Point<Pixels>,
+    last: Node,
 }
 
 const HELD: &str = "a button is held; release it with drag";
@@ -151,13 +153,14 @@ impl Pilot {
                 settle_ms,
             } => {
                 let button = gpui_button(button)?;
-                let modifiers = gpui_modifiers(&modifiers)?;
+                let base = self.held_modifiers();
+                let modifiers = gpui_modifiers(&modifiers)? | base;
                 let acted = self
                     .act(&window, cx, &target, timeout_ms, true, |window, cx, a| {
                         dispatch_events(
                             window,
                             cx,
-                            click_events(a.at, button, count as usize, modifiers),
+                            click_events(a.at, button, count as usize, modifiers, base),
                         );
                     })
                     .await?;
@@ -182,7 +185,7 @@ impl Pilot {
                         dispatch_events(
                             window,
                             cx,
-                            click_events(a.at, left, 1, Default::default()),
+                            click_events(a.at, left, 1, Default::default(), Default::default()),
                         );
                     })
                     .await?;
@@ -251,7 +254,8 @@ impl Pilot {
                 timeout_ms,
                 settle_ms,
             } => {
-                let modifiers = gpui_modifiers(&modifiers)?;
+                let base = self.held_modifiers();
+                let modifiers = gpui_modifiers(&modifiers)? | base;
                 if let Some(wheel) = wheel {
                     if wheel.notches_x.unsigned_abs() > MAX_NOTCHES
                         || wheel.notches_y.unsigned_abs() > MAX_NOTCHES
@@ -273,7 +277,7 @@ impl Pilot {
                     return Ok(Reply::Scroll { settled });
                 }
                 self.act(&window, cx, &target, timeout_ms, false, |window, cx, a| {
-                    dispatch_events(window, cx, scroll_events(a.at, dx, dy, modifiers));
+                    dispatch_events(window, cx, scroll_events(a.at, dx, dy, modifiers, base));
                 })
                 .await?;
                 let settled = self.settle(&window, cx, settle_ms).await;
@@ -284,9 +288,10 @@ impl Pilot {
                 timeout_ms,
                 settle_ms,
             } => {
+                let modifiers = self.held_modifiers();
                 let acted = self
                     .act(&window, cx, &target, timeout_ms, false, |window, cx, a| {
-                        dispatch_events(window, cx, hover_events(a.at));
+                        dispatch_events(window, cx, hover_events(a.at, modifiers));
                     })
                     .await?;
                 // A tooltip's show timer lies past settle's horizon, so wait it out first,
@@ -315,7 +320,8 @@ impl Pilot {
                 timeout_ms,
                 settle_ms,
             } => {
-                let modifiers = gpui_modifiers(&modifiers)?;
+                let base = self.held_modifiers();
+                let modifiers = gpui_modifiers(&modifiers)? | base;
                 let held_button = button;
                 let button = gpui_button(button)?;
                 // The drop end is only observed; the source must be enabled, as a click target
@@ -342,11 +348,12 @@ impl Pilot {
                         button: held_button,
                         from: start.node.clone(),
                         at: end.at,
+                        last: end.node.clone(),
                     });
                 } else {
                     self.platform.pilot_timers().timer(POLL).await;
                     on_window(&window, cx, |window, cx| {
-                        dispatch_events(window, cx, drag_release(end.at, button, modifiers));
+                        dispatch_events(window, cx, drag_release(end.at, button, modifiers, base));
                         Ok(())
                     })?;
                 }
@@ -394,12 +401,12 @@ impl Pilot {
                 // Every move carries the button, so GPUI's drag survives; once input is sent a
                 // failure releases and drops the hold.
                 *self.held.borrow_mut() = None;
-                let none = gpui_kit::Modifiers::default();
+                let base = self.held_modifiers();
                 let moved = async {
                     for at in drag_path(held.at, end.at, steps.clamp(1, 100)) {
                         self.platform.pilot_timers().timer(POLL).await;
                         on_window(&window, cx, |window, cx| {
-                            dispatch_events(window, cx, vec![drag_move(at, pressed, none)]);
+                            dispatch_events(window, cx, vec![drag_move(at, pressed, base)]);
                             Ok(())
                         })?;
                     }
@@ -408,7 +415,7 @@ impl Pilot {
                 .await;
                 if let Err(error) = moved {
                     let _ = on_window(&window, cx, |window, cx| {
-                        dispatch_events(window, cx, drag_release(end.at, pressed, none));
+                        dispatch_events(window, cx, drag_release(end.at, pressed, base, base));
                         Ok(())
                     });
                     return Err(error);
@@ -416,12 +423,13 @@ impl Pilot {
                 if hold {
                     *self.held.borrow_mut() = Some(Held {
                         at: end.at,
+                        last: end.node.clone(),
                         ..held.clone()
                     });
                 } else {
                     self.platform.pilot_timers().timer(POLL).await;
                     on_window(&window, cx, |window, cx| {
-                        dispatch_events(window, cx, drag_release(end.at, pressed, none));
+                        dispatch_events(window, cx, drag_release(end.at, pressed, base, base));
                         Ok(())
                     })?;
                 }
@@ -431,7 +439,7 @@ impl Pilot {
                     to: end.node,
                     held: hold,
                     settled,
-                    start: None,
+                    start: Some(Box::new(held.last)),
                 })
             }
             Request::Drop {
@@ -635,7 +643,7 @@ impl Pilot {
 
     /// Reaches `target`, then sends one wheel event per notch on absolute deadlines on the
     /// pilot's own timers, so settle never counts them as app work and a late notch never
-    /// delays the next; the modifiers are released after the last notch.
+    /// delays the next; the modifiers return to `base` after the last notch.
     async fn notches(
         &self,
         window: &PilotWindow,
@@ -645,13 +653,15 @@ impl Pilot {
         wheel: Wheel,
         modifiers: gpui_kit::Modifiers,
     ) -> Handled<()> {
+        let base = self.held_modifiers();
         let acted = self
             .act(window, cx, target, timeout_ms, false, |window, cx, a| {
-                let press = notch_events(a.at, wheel.notches_x, wheel.notches_y, modifiers).press;
+                let press =
+                    notch_events(a.at, wheel.notches_x, wheel.notches_y, modifiers, base).press;
                 dispatch_events(window, cx, press);
             })
             .await?;
-        let events = notch_events(acted.at, wheel.notches_x, wheel.notches_y, modifiers);
+        let events = notch_events(acted.at, wheel.notches_x, wheel.notches_y, modifiers, base);
         let period = Duration::from_millis(wheel.notch_ms);
         let first = Instant::now();
         for (i, notch) in events.notches.into_iter().enumerate() {

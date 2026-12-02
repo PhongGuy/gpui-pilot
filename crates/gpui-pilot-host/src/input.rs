@@ -8,16 +8,20 @@ use gpui_kit::{
 };
 pub use gpui_pilot_protocol::{MAX_NOTCHES, NOTCH_MS_RANGE};
 
-/// Wraps `events` in ModifiersChanged events that press `modifiers` first and release them all
-/// last, as scroll does; GPUI keeps the last event's modifiers as the window's, so the release
-/// must come last. With none held the events are returned as they are.
-fn holding(modifiers: Modifiers, events: Vec<PlatformInput>) -> Vec<PlatformInput> {
-    if modifiers == Modifiers::default() {
+/// Wraps `events` in ModifiersChanged events that press `modifiers` first and return to `base`
+/// (the modifiers already held) last; GPUI keeps the last event's modifiers as the window's, so
+/// the release must come last. With nothing beyond `base` the events are returned as they are.
+fn holding(
+    modifiers: Modifiers,
+    base: Modifiers,
+    events: Vec<PlatformInput>,
+) -> Vec<PlatformInput> {
+    if modifiers == base {
         return events;
     }
     let mut held = vec![changed_to(modifiers)];
     held.extend(events);
-    held.push(changed_to(Modifiers::default()));
+    held.push(changed_to(base));
     held
 }
 
@@ -31,12 +35,13 @@ pub(crate) fn changed_to(modifiers: Modifiers) -> PlatformInput {
 
 /// A pointer move to `at`, then one press and release per click with a rising click count,
 /// so `count = 2` reads as a double click. Every event carries `modifiers`, which are held
-/// from before the move until after the last release.
+/// from before the move until after the last release returns them to `base`.
 pub fn click_events(
     at: Point<Pixels>,
     button: MouseButton,
     count: usize,
     modifiers: Modifiers,
+    base: Modifiers,
 ) -> Vec<PlatformInput> {
     let mut events = vec![PlatformInput::MouseMove(MouseMoveEvent {
         position: at,
@@ -58,7 +63,7 @@ pub fn click_events(
             click_count,
         }));
     }
-    holding(modifiers, events)
+    holding(modifiers, base, events)
 }
 
 /// One keystroke per character, shaped like a US layout would report it: a space is the
@@ -100,14 +105,15 @@ pub fn parse_keys(keys: &str) -> Result<Vec<Keystroke>, String> {
     Ok(parsed)
 }
 
-/// A pointer move to `at`, then one exact-pixel wheel event; with modifiers, wrapped in
-/// ModifiersChanged events that press them first and release them all after. Positive `dy`
-/// reveals content further down, which GPUI reads as a negative delta.
+/// A pointer move to `at`, then one exact-pixel wheel event; with modifiers beyond `base`,
+/// wrapped in ModifiersChanged events that press them first and return to `base` after.
+/// Positive `dy` reveals content further down, which GPUI reads as a negative delta.
 pub fn scroll_events(
     at: Point<Pixels>,
     dx: f32,
     dy: f32,
     modifiers: Modifiers,
+    base: Modifiers,
 ) -> Vec<PlatformInput> {
     let moved = PlatformInput::MouseMove(MouseMoveEvent {
         position: at,
@@ -120,27 +126,12 @@ pub fn scroll_events(
         modifiers,
         ..Default::default()
     });
-    if modifiers == Modifiers::default() {
-        return vec![moved, wheel];
-    }
-    // GPUI keeps the last event's modifiers as the window's, so the release must come last.
-    let changed = |modifiers| {
-        PlatformInput::ModifiersChanged(ModifiersChangedEvent {
-            modifiers,
-            ..Default::default()
-        })
-    };
-    vec![
-        changed(modifiers),
-        moved,
-        wheel,
-        changed(Modifiers::default()),
-    ]
+    holding(modifiers, base, vec![moved, wheel])
 }
 
 /// The events of one notch scroll at `at`: `press` holds `modifiers` (if any) and moves the
 /// pointer there, `notches` is one `ScrollDelta::Lines` wheel event per notch (horizontal
-/// notches first, each carrying `modifiers`), `release` lets the modifiers go.
+/// notches first, each carrying `modifiers`), `release` returns to `base`.
 #[non_exhaustive]
 pub struct NotchEvents {
     pub press: Vec<PlatformInput>,
@@ -156,6 +147,7 @@ pub fn notch_events(
     notches_x: i32,
     notches_y: i32,
     modifiers: Modifiers,
+    base: Modifiers,
 ) -> NotchEvents {
     let changed = |modifiers| {
         PlatformInput::ModifiersChanged(ModifiersChangedEvent {
@@ -163,7 +155,7 @@ pub fn notch_events(
             ..Default::default()
         })
     };
-    let held = modifiers != Modifiers::default();
+    let held = modifiers != base;
     let mut press = Vec::new();
     if held {
         press.push(changed(modifiers));
@@ -194,17 +186,19 @@ pub fn notch_events(
         press,
         notches: horizontal.chain(vertical).map(wheel).collect(),
         release: if held {
-            vec![changed(Modifiers::default())]
+            vec![changed(base)]
         } else {
             Vec::new()
         },
     }
 }
 
-/// One pointer move to `at`, which hover styles and tooltips react to.
-pub fn hover_events(at: Point<Pixels>) -> Vec<PlatformInput> {
+/// One pointer move to `at` carrying the held `modifiers`, which hover styles and tooltips
+/// react to.
+pub fn hover_events(at: Point<Pixels>, modifiers: Modifiers) -> Vec<PlatformInput> {
     vec![PlatformInput::MouseMove(MouseMoveEvent {
         position: at,
+        modifiers,
         ..Default::default()
     })]
 }
@@ -246,11 +240,13 @@ pub fn drag_move(at: Point<Pixels>, button: MouseButton, modifiers: Modifiers) -
     })
 }
 
-/// The `button` release that drops a drag at `at`, then the release of its `modifiers`.
+/// The `button` release that drops a drag at `at`, then the return of its `modifiers` to
+/// `base`, the modifiers still held.
 pub fn drag_release(
     at: Point<Pixels>,
     button: MouseButton,
     modifiers: Modifiers,
+    base: Modifiers,
 ) -> Vec<PlatformInput> {
     let mut events = vec![PlatformInput::MouseUp(MouseUpEvent {
         button,
@@ -258,8 +254,8 @@ pub fn drag_release(
         modifiers,
         click_count: 1,
     })];
-    if modifiers != Modifiers::default() {
-        events.push(changed_to(Modifiers::default()));
+    if modifiers != base {
+        events.push(changed_to(base));
     }
     events
 }
@@ -340,7 +336,13 @@ mod tests {
     #[test]
     fn a_click_moves_then_presses_and_releases_at_the_point() {
         let at = point(px(10.), px(20.));
-        let events = click_events(at, MouseButton::Left, 2, Modifiers::default());
+        let events = click_events(
+            at,
+            MouseButton::Left,
+            2,
+            Modifiers::default(),
+            Modifiers::default(),
+        );
         assert_eq!(events.len(), 5);
         let PlatformInput::MouseMove(moved) = &events[0] else {
             panic!("the first event moves the pointer: {:?}", events[0]);
@@ -421,7 +423,7 @@ mod tests {
     #[test]
     fn scrolling_down_is_a_negative_wheel_delta() {
         let at = point(px(5.), px(6.));
-        let events = scroll_events(at, 0.0, 120.0, Modifiers::default());
+        let events = scroll_events(at, 0.0, 120.0, Modifiers::default(), Modifiers::default());
         let Some(PlatformInput::Scroll(wheel)) = events.last() else {
             panic!("the last event scrolls: {events:?}");
         };
@@ -439,7 +441,7 @@ mod tests {
             control: true,
             ..Default::default()
         };
-        let events = scroll_events(point(px(5.), px(6.)), 0., 40., ctrl);
+        let events = scroll_events(point(px(5.), px(6.)), 0., 40., ctrl, Modifiers::default());
         let [
             PlatformInput::ModifiersChanged(down),
             PlatformInput::MouseMove(moved),
@@ -454,7 +456,13 @@ mod tests {
             (ctrl, ctrl, ctrl)
         );
         assert_eq!(up.modifiers, Modifiers::default());
-        let plain = scroll_events(point(px(5.), px(6.)), 0., 40., Modifiers::default());
+        let plain = scroll_events(
+            point(px(5.), px(6.)),
+            0.,
+            40.,
+            Modifiers::default(),
+            Modifiers::default(),
+        );
         assert_eq!(plain.len(), 2, "a plain scroll stays a move and a wheel");
     }
 
@@ -496,7 +504,12 @@ mod tests {
             (moved.position, moved.pressed_button),
             (at, Some(MouseButton::Left))
         );
-        let release = drag_release(at, MouseButton::Left, Modifiers::default());
+        let release = drag_release(
+            at,
+            MouseButton::Left,
+            Modifiers::default(),
+            Modifiers::default(),
+        );
         assert!(
             matches!(&release[..], [PlatformInput::MouseUp(u)]
                 if u.position == at && u.button == MouseButton::Left && u.click_count == 1),
@@ -518,7 +531,7 @@ mod tests {
             panic!("a drag move is a mouse move");
         };
         assert_eq!(moved.pressed_button, Some(right));
-        let release = drag_release(at, right, Modifiers::default());
+        let release = drag_release(at, right, Modifiers::default(), Modifiers::default());
         assert!(
             matches!(&release[..], [PlatformInput::MouseUp(u)] if u.button == right),
             "{release:?}"
@@ -532,7 +545,7 @@ mod tests {
             shift: true,
             ..Modifiers::default()
         };
-        let events = click_events(at, MouseButton::Left, 1, shift);
+        let events = click_events(at, MouseButton::Left, 1, shift, Modifiers::default());
         let [
             PlatformInput::ModifiersChanged(held),
             PlatformInput::MouseMove(moved),
@@ -576,7 +589,7 @@ mod tests {
             panic!("a drag move is a mouse move");
         };
         assert_eq!(moved.modifiers, ctrl);
-        let release = drag_release(at, MouseButton::Left, ctrl);
+        let release = drag_release(at, MouseButton::Left, ctrl, Modifiers::default());
         let [
             PlatformInput::MouseUp(up),
             PlatformInput::ModifiersChanged(released),
@@ -603,7 +616,7 @@ mod tests {
     #[test]
     fn a_notch_is_three_lines_against_the_wheel_direction() {
         let at = point(px(5.), px(6.));
-        let events = super::notch_events(at, 1, -2, Modifiers::default());
+        let events = super::notch_events(at, 1, -2, Modifiers::default(), Modifiers::default());
         assert_eq!(events.press.len(), 1, "only a move: {:?}", events.press);
         assert!(events.release.is_empty());
         let deltas: Vec<_> = events.notches.iter().map(lines).collect();
@@ -622,7 +635,7 @@ mod tests {
             shift: true,
             ..Modifiers::default()
         };
-        let events = super::notch_events(point(px(1.), px(1.)), 0, 1, shift);
+        let events = super::notch_events(point(px(1.), px(1.)), 0, 1, shift, Modifiers::default());
         assert_eq!(events.press.len(), 2, "{:?}", events.press);
         assert!(matches!(
             events.press[0],
@@ -640,5 +653,41 @@ mod tests {
             panic!("one release: {:?}", events.release);
         };
         assert_eq!(released.modifiers, Modifiers::default());
+    }
+
+    #[test]
+    fn own_modifiers_return_to_the_held_base_and_the_base_alone_is_not_wrapped() {
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let both = Modifiers {
+            control: true,
+            ..shift
+        };
+        let at = point(px(1.), px(2.));
+        let click = click_events(at, MouseButton::Left, 1, both, shift);
+        let (
+            Some(PlatformInput::ModifiersChanged(first)),
+            Some(PlatformInput::ModifiersChanged(last)),
+        ) = (click.first(), click.last())
+        else {
+            panic!("{click:?}");
+        };
+        assert_eq!((first.modifiers, last.modifiers), (both, shift));
+        let release = drag_release(at, MouseButton::Left, both, shift);
+        let Some(PlatformInput::ModifiersChanged(back)) = release.last() else {
+            panic!("{release:?}");
+        };
+        assert_eq!(back.modifiers, shift);
+        assert_eq!(scroll_events(at, 0., 40., shift, shift).len(), 2);
+        assert_eq!(drag_release(at, MouseButton::Left, shift, shift).len(), 1);
+        let notches = super::notch_events(at, 0, 1, shift, shift);
+        assert!(notches.release.is_empty());
+        let hover = super::hover_events(at, shift);
+        let [PlatformInput::MouseMove(hovered)] = hover.as_slice() else {
+            panic!("a hover is one move");
+        };
+        assert_eq!(hovered.modifiers, shift);
     }
 }

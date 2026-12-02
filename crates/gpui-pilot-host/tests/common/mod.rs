@@ -180,7 +180,13 @@ pub fn bounds_of(h: &mut Harness, id: &str) -> Bounds<Pixels> {
 /// Clicks the centre of the element `id` and waits for the app to settle.
 pub async fn click_id(h: &mut Harness, id: &str) -> Settled {
     let at = bounds_of(h, id).center();
-    let events = gpui_pilot_host::click_events(at, MouseButton::Left, 1, Default::default());
+    let events = gpui_pilot_host::click_events(
+        at,
+        MouseButton::Left,
+        1,
+        Default::default(),
+        Default::default(),
+    );
     h.cx.update_window(h.window.into(), |_, window, cx| {
         gpui_pilot_host::dispatch_events(window, cx, events)
     })
