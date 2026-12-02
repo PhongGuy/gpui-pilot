@@ -1,0 +1,17 @@
+# RustSec gate for Cargo.lock: vulnerabilities, unsound and yanked crates fail. The advisory
+# database is fetched on every run, and a failed fetch fails the run rather than checking a
+# stale copy, so never pass --disable-fetch.
+[advisories]
+yanked = "deny"
+# Unmaintained crates with no maintained replacement reachable from our pins. Each names what
+# pulls it in; drop an entry once that parent moves off the crate.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono: gpui-pre and gpui-pre-scheduler (GPUI) depend on it directly" },
+    { id = "RUSTSEC-2024-0384", reason = "instant: gpui-base and gpui-component depend on it directly" },
+    { id = "RUSTSEC-2024-0436", reason = "paste: proc-macro used by gpui-component and by pulp (image's exr decoder, via gpui-base)" },
+    { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile: gpui-pre-reqwest, GPUI's HTTP client fork, still parses PEM with it (target-specific, absent from the linux tree)" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser: gpui-pre reads fonts with it directly and through fontdb" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names: zbus 5, used by gpui-pilot-session, ashpd, oo7, notify-rust, accesskit_unix and atspi" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant: zbus 5, used by gpui-pilot-session, ashpd, oo7, notify-rust, accesskit_unix and atspi" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: zvariant 5, pulled in by the same zbus 5 users" },
+]
