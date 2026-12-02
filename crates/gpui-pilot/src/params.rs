@@ -782,9 +782,11 @@ impl DragArgs {
         if !(1..=100).contains(&self.steps) {
             return invalid("`steps` is between 1 and 100");
         }
-        // Modifiers are pressed and released within one call, so they cannot span a hold.
+        // A drag's own modifiers live within one call; held ones belong to `key`.
         if !self.modifiers.is_empty() && (self.hold || self.from.is_none()) {
-            return invalid("modifiers cannot be held across calls");
+            return invalid(
+                "`modifiers` cannot span a held or continued drag; to hold modifiers across calls, use `key` with `hold: true`",
+            );
         }
         let Some(from) = self.from else {
             return Ok(Request::DragOn {
@@ -1115,6 +1117,10 @@ mod tests {
             let drag: DragArgs = args(bad.clone()).unwrap();
             let error = drag.request().unwrap_err();
             assert_eq!(error.code(), ErrorCode::InvalidArgument, "{bad}");
+            if bad.get("modifiers").is_some() {
+                let message = &error.error.message;
+                assert!(message.contains("`key` with `hold: true`"), "{message}");
+            }
         }
     }
 
