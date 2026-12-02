@@ -13,7 +13,7 @@ It targets apps built on [gpui-kit](https://crates.io/crates/gpui-kit) and runs 
       |  MCP over stdio
       v
  gpui-pilot  (the server: reads gpui-pilot.toml, builds and launches the app)
-      |  JSON lines over a Unix socket, protocol version 12
+      |  JSON lines over a Unix socket, protocol version 14
       +--> headless: your pilot binary, which runs the app on gpui-pilot-host
       +--> session:  your normal app binary, in a private KWin session inside a bwrap sandbox
 ```
@@ -73,9 +73,9 @@ The sandbox holds only the launch's own folder, the app binary itself, the gpui-
 
 ### Protocol version
 
-The server and host agree on a protocol version in their first message. This release speaks protocol 13. The server still launches hosts back to protocol 7: it retries at the version the host names and answers `Unsupported` for the features an older host lacks (`appearance: light` on `launch` and `fail` on `pick_file` need 13, `a11y` on `frames` 12, `resize` 11, `drop` 10, a right or middle `drag` 9, `modifiers` on `click` and `drag` 8). To use a newer feature, move the app's `gpui-pilot-host` to the matching tag and rebuild the pilot binary.
+The server and host agree on a protocol version in their first message. This release speaks protocol 14. The server still launches hosts back to protocol 7: it retries at the version the host names and answers `Unsupported` for the features an older host lacks (`hold` on `drag` and its continuation need 14, `appearance: light` on `launch` and `fail` on `pick_file` need 13, `a11y` on `frames` 12, `resize` 11, `drop` 10, a right or middle `drag` 9, `modifiers` on `click` and `drag` 8). To use a newer feature, move the app's `gpui-pilot-host` to the matching tag and rebuild the pilot binary.
 
-Releases are git tags with a semver version, for example `v0.11.0`. Each release's host is built against one gpui-kit version: v0.1.0 against gpui-kit 0.7.1, v0.2.0 and v0.3.0 against 0.9.0, v0.3.1 to v0.5.0 against 0.9.1, v0.6.0 against 0.10.0, v0.7.0 to v0.10.0 against 0.11.0, and v0.11.0 against 0.12.0. A move to a new gpui-kit is a minor version, since the app has to move with it. v0.1.0 to v0.8.1 speak protocol 11, v0.9.0 to v0.9.6 speak 12, and v0.10.0 and v0.11.0 speak 13. The server launches hosts back to protocol 7, so the newest installed server drives apps pinned to any of these tags; an older server cannot drive a newer host. A host newer than the server is refused with `ProtocolMismatch`; since v0.9.5 its message tells you to restart (reconnect) the MCP server or install the host's tag, while an older server passes on the host's own refusal, which only names both versions. A host older than protocol 7 is refused with `ProtocolMismatch` telling you to move the app's `gpui-pilot-host` to a newer tag.
+Releases are git tags with a semver version, for example `v0.12.0`. Each release's host is built against one gpui-kit version: v0.1.0 against gpui-kit 0.7.1, v0.2.0 and v0.3.0 against 0.9.0, v0.3.1 to v0.5.0 against 0.9.1, v0.6.0 against 0.10.0, v0.7.0 to v0.10.0 against 0.11.0, and v0.11.0 and v0.12.0 against 0.12.0. A move to a new gpui-kit is a minor version, since the app has to move with it. v0.1.0 to v0.8.1 speak protocol 11, v0.9.0 to v0.9.6 speak 12, v0.10.0 and v0.11.0 speak 13, and v0.12.0 speaks 14. The server launches hosts back to protocol 7, so the newest installed server drives apps pinned to any of these tags; an older server cannot drive a newer host. A host newer than the server is refused with `ProtocolMismatch`; since v0.9.5 its message tells you to restart (reconnect) the MCP server or install the host's tag, while an older server passes on the host's own refusal, which only names both versions. A host older than protocol 7 is refused with `ProtocolMismatch` telling you to move the app's `gpui-pilot-host` to a newer tag.
 
 ## Requirements
 
@@ -95,7 +95,7 @@ Releases are git tags with a semver version, for example `v0.11.0`. Each release
 ## Install the server
 
 ```sh
-cargo install --locked --git https://github.com/PhongGuy/gpui-pilot --tag v0.11.0 gpui-pilot
+cargo install --locked --git https://github.com/PhongGuy/gpui-pilot --tag v0.12.0 gpui-pilot
 ```
 
 This installs `gpui-pilot` into `~/.cargo/bin`. `gpui-pilot mcp` (or `gpui-pilot` with no argument) serves MCP over stdio, and `gpui-pilot --version` prints the installed version.
@@ -160,7 +160,7 @@ publish = false
 [dependencies]
 my-app = { path = "../../crates/my-app" }
 gpui-kit = "=0.12.0"
-gpui-pilot-host = { git = "https://github.com/PhongGuy/gpui-pilot", tag = "v0.11.0" }
+gpui-pilot-host = { git = "https://github.com/PhongGuy/gpui-pilot", tag = "v0.12.0" }
 anyhow = "1"
 
 # Optional: optimised dependencies make the app much faster under the pilot.
@@ -289,7 +289,7 @@ Actions wait for the target to be actionable (`timeout_ms`), then for the app to
 | `key` | Press a keystroke such as `enter` or `ctrl-s`. |
 | `scroll` | Scroll by logical pixels or by mouse wheel notches, with held modifiers. |
 | `hover` | Move the pointer over an element or point. |
-| `drag` | Press on one target, move in steps and release on another, with any mouse button and held modifiers. |
+| `drag` | Press on one target, move in steps and release on another, with any mouse button and held modifiers. `hold: true` keeps the button down across calls, so keys such as Escape can go in between; a later `drag` without `from` continues from the pointer and releases, or holds again. While a button is held, actions that use the pointer, `resize` and `close`'s window mode are refused (in session mode `pick_file` can only cancel) until a `drag` releases it. |
 | `drop` | Drop files or folders from outside onto a target, as a file manager would. Headless only. |
 | `resize` | Resize the window's content to a size in logical pixels without moving the pointer. |
 | `frames` | Start and stop a recording of the app's frames; the report gives frame intervals, frames over budget and wheel input latency. `a11y: true` (headless only) keeps GPUI's accessibility tree built on every recorded frame, so its cost shows in `work`. Read it as a delta between recordings with and without `a11y` on the same build: the host is a debug-assertions build, so absolute numbers are inflated, and the measured difference (about 0.2 to 0.55 ms more per frame for 1000 leaves in the timing profile) is too unstable to gate on. While it is on, a kit menu that focuses itself during prepaint can crash a debug app (`AppCrashed`). |
