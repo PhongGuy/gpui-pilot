@@ -440,11 +440,13 @@ fn input_tools_reach_the_app_and_refuse_what_they_cannot_do() {
     agent.ok(Request::Key {
         keys: "backspace backspace shift-a".into(),
         settle_ms: 2000,
+        phase: None,
     });
     agent.wait_state("clicks=2 name=\"HiA\"");
     let bad = agent.err(Request::Key {
         keys: "ctrl-a bogus".into(),
         settle_ms: 0,
+        phase: None,
     });
     assert_eq!(bad.code, ErrorCode::InvalidKeystroke);
 
@@ -640,6 +642,7 @@ fn drag_reaches_the_app_and_dialog_is_unsupported_in_session_mode() {
         to,
         held,
         settled,
+        ..
     } = agent.ok(Request::Drag {
         from: id("chip"),
         to: id("dropzone"),
@@ -1328,6 +1331,7 @@ fn a_session_drag_held_across_escape_commits_nothing() {
     agent.ok(Request::Key {
         keys: "escape".into(),
         settle_ms: 500,
+        phase: None,
     });
     agent.wait_state("clicks=0 name=\"\" resized=0 cancelled=1 moved=left");
     let released = agent.ok(drag_on(None, false));

@@ -506,6 +506,7 @@ fn a_held_drag_cancelled_by_escape_leaves_the_shape_and_commits_nothing() {
         let key = Request::Key {
             keys: "escape".into(),
             settle_ms: 500,
+            phase: None,
         };
         assert!(matches!(pilot.handle(key, &mut h.cx).await, Outcome::Ok(_)));
         let released = pilot.handle(drag_on(None, None, false), &mut h.cx).await;

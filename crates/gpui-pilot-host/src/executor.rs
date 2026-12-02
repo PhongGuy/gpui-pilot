@@ -178,7 +178,16 @@ impl Pilot {
                 let settled = self.settle(&window, cx, settle_ms).await;
                 Ok(Reply::Type { settled, masked })
             }
-            Request::Key { keys, settle_ms } => {
+            // Held keys arrive with the host's held set; until then a phase is refused.
+            Request::Key { phase: Some(_), .. } => Err(PilotError::new(
+                ErrorCode::Unsupported,
+                "held keys are not built yet",
+            )),
+            Request::Key {
+                keys,
+                settle_ms,
+                phase: None,
+            } => {
                 let keys = parse_keys(&keys)
                     .map_err(|error| PilotError::new(ErrorCode::InvalidKeystroke, error))?;
                 on_window(&window, cx, |window, cx| {
@@ -186,7 +195,10 @@ impl Pilot {
                     Ok(())
                 })?;
                 let settled = self.settle(&window, cx, settle_ms).await;
-                Ok(Reply::Key { settled })
+                Ok(Reply::Key {
+                    settled,
+                    held: Vec::new(),
+                })
             }
             Request::Scroll {
                 target,
@@ -302,6 +314,7 @@ impl Pilot {
                     to: end.node,
                     held: hold,
                     settled,
+                    start: None,
                 })
             }
             Request::DragOn {
@@ -376,6 +389,7 @@ impl Pilot {
                     to: end.node,
                     held: hold,
                     settled,
+                    start: None,
                 })
             }
             Request::Drop {

@@ -888,11 +888,23 @@ impl Agent {
                     masked: false,
                 })
             }
-            Request::Key { keys, settle_ms } => {
+            // Held keys arrive with the session held set; until then a phase is refused.
+            Request::Key { phase: Some(_), .. } => Err(Failure::Pilot(PilotError::new(
+                ErrorCode::Unsupported,
+                "held keys are not built yet",
+            ))),
+            Request::Key {
+                keys,
+                settle_ms,
+                phase: None,
+            } => {
                 self.session.keymap().sequence(&keys)?;
                 self.session.keys(&keys)?;
                 let settled = self.settle(ms(settle_ms));
-                Ok(Reply::Key { settled })
+                Ok(Reply::Key {
+                    settled,
+                    held: Vec::new(),
+                })
             }
             Request::Drag {
                 from,
@@ -931,6 +943,7 @@ impl Agent {
                     to: end.node,
                     held: hold,
                     settled,
+                    start: None,
                 })
             }
             Request::DragOn {
@@ -987,6 +1000,7 @@ impl Agent {
                     to: end.node,
                     held: hold,
                     settled,
+                    start: None,
                 })
             }
             // A data-device drag has no EIS or portal path into the private session yet.

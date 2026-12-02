@@ -314,6 +314,7 @@ fn drag_moves_the_chip_onto_the_dropzone_and_names_both_ends() {
         to,
         held,
         settled,
+        ..
     }) = outcome
     else {
         panic!("unexpected: {outcome:?}");
@@ -635,6 +636,7 @@ fn roles_after_hover_then_key(
         let key = Request::Key {
             keys: keys.into(),
             settle_ms: 2000,
+            phase: None,
         };
         let pressed = pilot.handle(key, &mut h.cx).await;
         assert!(

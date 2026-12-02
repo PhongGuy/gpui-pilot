@@ -71,10 +71,14 @@ fn type_then_key_edits_the_input() {
         let key = Request::Key {
             keys: "backspace".into(),
             settle_ms: 2000,
+            phase: None,
         };
         assert!(matches!(
             pilot.handle(key, &mut h.cx).await,
-            Outcome::Ok(Reply::Key { settled: true })
+            Outcome::Ok(Reply::Key {
+                settled: true,
+                ref held,
+            }) if held.is_empty()
         ));
         h.demo.read_with(&h.cx, |demo, cx| demo.name_text(cx))
     });
@@ -160,6 +164,7 @@ fn errors_carry_their_codes() {
         let bad_key = Request::Key {
             keys: "ctrl-a-b".into(),
             settle_ms: 100,
+            phase: None,
         };
         let never = Request::Tree {
             within: None,
@@ -335,6 +340,7 @@ fn enter_and_space_press_a_focused_button() {
             let key = Request::Key {
                 keys: keys.into(),
                 settle_ms: 2000,
+                phase: None,
             };
             let pressed = pilot.handle(key, &mut h.cx).await;
             assert!(

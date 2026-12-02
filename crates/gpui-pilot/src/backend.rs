@@ -105,6 +105,7 @@ mod tests {
         Request::Key {
             keys: "escape".into(),
             settle_ms: 0,
+            phase: None,
         }
     }
 
@@ -114,6 +115,7 @@ mod tests {
             while let Some(frame) = read_line::<ClientFrame>(&mut reader).unwrap() {
                 let outcome = Outcome::Ok(Reply::Key {
                     settled: frame.id == 2,
+                    held: Vec::new(),
                 });
                 write_line(&mut writer, &BackendFrame::new(frame.id, outcome)).unwrap();
             }
@@ -121,11 +123,17 @@ mod tests {
         let limit = Duration::from_secs(5);
         assert_eq!(
             backend.call(key(), limit),
-            Ok(Outcome::Ok(Reply::Key { settled: false }))
+            Ok(Outcome::Ok(Reply::Key {
+                settled: false,
+                held: Vec::new()
+            }))
         );
         assert_eq!(
             backend.call(key(), limit),
-            Ok(Outcome::Ok(Reply::Key { settled: true }))
+            Ok(Outcome::Ok(Reply::Key {
+                settled: true,
+                held: Vec::new()
+            }))
         );
     }
 
@@ -135,7 +143,10 @@ mod tests {
             let first: ClientFrame = read_line(&mut reader).unwrap().unwrap();
             let second: ClientFrame = read_line(&mut reader).unwrap().unwrap();
             for (id, settled) in [(first.id, false), (second.id, true)] {
-                let outcome = Outcome::Ok(Reply::Key { settled });
+                let outcome = Outcome::Ok(Reply::Key {
+                    settled,
+                    held: Vec::new(),
+                });
                 write_line(&mut writer, &BackendFrame::new(id, outcome)).unwrap();
             }
             thread::sleep(Duration::from_millis(200));
@@ -145,7 +156,13 @@ mod tests {
             Err(BackendError::Timeout)
         );
         let outcome = backend.call(key(), Duration::from_secs(5));
-        assert_eq!(outcome, Ok(Outcome::Ok(Reply::Key { settled: true })));
+        assert_eq!(
+            outcome,
+            Ok(Outcome::Ok(Reply::Key {
+                settled: true,
+                held: Vec::new()
+            }))
+        );
     }
 
     #[test]
@@ -161,7 +178,10 @@ mod tests {
             thread::sleep(Duration::from_millis(150));
             writer.write_all(tail.as_bytes()).unwrap();
             let second: ClientFrame = read_line(&mut reader).unwrap().unwrap();
-            let outcome = Outcome::Ok(Reply::Key { settled: true });
+            let outcome = Outcome::Ok(Reply::Key {
+                settled: true,
+                held: Vec::new(),
+            });
             write_line(&mut writer, &BackendFrame::new(second.id, outcome)).unwrap();
             thread::sleep(Duration::from_millis(200));
         });
@@ -170,7 +190,13 @@ mod tests {
             Err(BackendError::Timeout)
         );
         let outcome = backend.call(key(), Duration::from_secs(5));
-        assert_eq!(outcome, Ok(Outcome::Ok(Reply::Key { settled: true })));
+        assert_eq!(
+            outcome,
+            Ok(Outcome::Ok(Reply::Key {
+                settled: true,
+                held: Vec::new()
+            }))
+        );
     }
 
     #[test]

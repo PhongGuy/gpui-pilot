@@ -15,9 +15,13 @@ pub(crate) fn summary(tool: &str, value: &Value) -> String {
         "click" => targeted("clicked", &value["clicked"], &value["hit"]),
         "hover" => targeted("hovered", &value["hovered"], &value["hit"]),
         "drag" => format!(
-            "dragged {} to {}{}",
+            "dragged {} to {}{}{}",
             describe(&value["from"]),
             describe(&value["to"]),
+            match value.get("start").filter(|start| !start.is_null()) {
+                Some(start) => format!(" (this step from {})", describe(start)),
+                None => String::new(),
+            },
             if value["held"] == Value::Bool(true) {
                 ", button held"
             } else {
@@ -97,6 +101,13 @@ pub(crate) fn summary(tool: &str, value: &Value) -> String {
         }
         "type" => match value["redacted"].as_str() {
             Some(placeholder) => format!("typed {placeholder}"),
+            None => "done".to_owned(),
+        },
+        "key" => match value["held"].as_array().filter(|held| !held.is_empty()) {
+            Some(held) => {
+                let names: Vec<&str> = held.iter().filter_map(Value::as_str).collect();
+                format!("done, keys held: {}", names.join(" "))
+            }
             None => "done".to_owned(),
         },
         "tree" => return tree(value),
@@ -775,6 +786,25 @@ mod tests {
             summary("frames", &with_a11y),
             "frames: 0 frames in 300 ms at 60.000 Hz; no intervals; over budget 0 of 0 counted; \
              late 0; a11y on; warnings: unoptimised_host"
+        );
+    }
+
+    #[test]
+    fn held_keys_and_a_step_start_are_named() {
+        assert_eq!(
+            summary("key", &json!({"held": ["shift", "space"], "settled": true})),
+            "key: done, keys held: shift space; settled"
+        );
+        assert_eq!(
+            summary("key", &json!({"settled": true})),
+            "key: done; settled"
+        );
+        let step = json!({"from": node("chip", Some("Button"), Some("Chip")),
+            "start": node("mid", None, None),
+            "to": node("dropzone", Some("Button"), Some("Drop here")), "held": true, "settled": true});
+        assert_eq!(
+            summary("drag", &step),
+            r#"drag: dragged ["chip"] Button "Chip" to ["dropzone"] Button "Drop here" (this step from ["mid"]), button held; settled"#
         );
     }
 }

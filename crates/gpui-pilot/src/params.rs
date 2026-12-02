@@ -4,8 +4,8 @@ use crate::bound::MAX_SLICE_CHARS;
 use crate::config::Mode;
 use crate::error::ToolError;
 use gpui_pilot_protocol::{
-    Appearance, ErrorCode, MAX_NOTCHES, Modifier, MouseButton, NOTCH_MS_RANGE, PickAnswer, Reply,
-    Request, Segment, Target, WaitUntil, Wheel,
+    Appearance, ErrorCode, KeyPhase, MAX_NOTCHES, Modifier, MouseButton, NOTCH_MS_RANGE,
+    PickAnswer, Reply, Request, Segment, Target, WaitUntil, Wheel,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -397,6 +397,12 @@ pub(crate) struct KeyArgs {
     /// background work to finish, so a long background job can use the whole budget.
     #[serde(default = "settle_ms")]
     pub settle_ms: u64,
+    /// Press the space-separated single keys and leave them down until a `release`.
+    #[serde(default)]
+    pub hold: bool,
+    /// Release keys an earlier `hold` left down.
+    #[serde(default)]
+    pub release: bool,
 }
 
 /// Arguments of `scroll`.
@@ -656,11 +662,25 @@ impl TypeArgs {
 }
 
 impl KeyArgs {
-    pub fn request(self) -> Request {
-        Request::Key {
+    /// A full press, or with `hold` or `release` one half of it; both at once is
+    /// `InvalidArgument`.
+    pub fn request(self) -> Result<Request, ToolError> {
+        let phase = match (self.hold, self.release) {
+            (false, false) => None,
+            (true, false) => Some(KeyPhase::Down),
+            (false, true) => Some(KeyPhase::Up),
+            (true, true) => {
+                return Err(ToolError::new(
+                    ErrorCode::InvalidArgument,
+                    "pass `hold` or `release`, not both",
+                ));
+            }
+        };
+        Ok(Request::Key {
             keys: self.keys,
             settle_ms: self.settle_ms,
-        }
+            phase,
+        })
     }
 }
 
@@ -1551,5 +1571,25 @@ mod tests {
         }
         assert!(frames(json!({"action": "pause"})).is_err());
         assert!(frames(json!({})).is_err());
+    }
+
+    #[test]
+    fn key_maps_hold_and_release_to_a_phase_and_refuses_both() {
+        let key = |value: Value| args::<KeyArgs>(value).unwrap().request();
+        let phase = |value: Value| match key(value).unwrap() {
+            Request::Key { phase, .. } => phase,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(phase(json!({"keys": "enter"})), None);
+        assert_eq!(
+            phase(json!({"keys": "shift", "hold": true})),
+            Some(KeyPhase::Down)
+        );
+        assert_eq!(
+            phase(json!({"keys": "shift", "release": true})),
+            Some(KeyPhase::Up)
+        );
+        let both = key(json!({"keys": "shift", "hold": true, "release": true})).unwrap_err();
+        assert_eq!(both.code(), ErrorCode::InvalidArgument);
     }
 }

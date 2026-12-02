@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use gpui_pilot_protocol::{
     A11Y_FRAMES_VERSION, Answered, Appearance, DEFAULT_REFRESH_HZ, DRAG_BUTTON_VERSION,
-    DROP_VERSION, ErrorCode, HOLD_VERSION, LaunchParams, MODIFIERS_VERSION, MouseButton, Outcome,
-    PICK_FAIL_VERSION, PROTOCOL_VERSION, PickAnswer, PilotError, REFRESH_RATES_HZ, RESIZE_VERSION,
-    Reply, Request, Target,
+    DROP_VERSION, ErrorCode, HOLD_VERSION, KEY_HOLD_VERSION, LaunchParams, MODIFIERS_VERSION,
+    MouseButton, Outcome, PICK_FAIL_VERSION, PROTOCOL_VERSION, PickAnswer, PilotError,
+    REFRESH_RATES_HZ, RESIZE_VERSION, Reply, Request, Target,
 };
 use gpui_pilot_session::SessionError;
 use gpui_pilot_session::sandbox;
@@ -200,9 +200,9 @@ fn not_running() -> ToolError {
 /// Refuses, before anything reaches the host, a request that uses a field the host's protocol
 /// predates: `modifiers` on `click` and `drag` need a protocol 8 host, and a non-left `button`
 /// on `drag` a protocol 9 one, `drop` a protocol 10 one, `resize` a protocol 11 one, `a11y`
-/// on `frames` a protocol 12 one, `fail` on `pick_file` a protocol 13 one and a held or
-/// continued drag a protocol 14 one; an older host would close the connection on them or
-/// refuse them as unreadable.
+/// on `frames` a protocol 12 one, `fail` on `pick_file` a protocol 13 one, a held or
+/// continued drag a protocol 14 one and a held or released `key` a protocol 15 one; an older
+/// host would close the connection on them or refuse them as unreadable.
 fn refuse_unsupported(request: &Request, host_version: u32) -> Result<(), ToolError> {
     if matches!(
         request,
@@ -216,6 +216,15 @@ fn refuse_unsupported(request: &Request, host_version: u32) -> Result<(), ToolEr
             ErrorCode::Unsupported,
             format!(
                 "`fail` on pick_file needs a host built from v0.10.0 or later; \
+                 this host speaks protocol {host_version}"
+            ),
+        ));
+    }
+    if matches!(request, Request::Key { phase: Some(_), .. }) && host_version < KEY_HOLD_VERSION {
+        return Err(ToolError::new(
+            ErrorCode::Unsupported,
+            format!(
+                "held keys need a host built from v0.13.0 or later; \
                  this host speaks protocol {host_version}"
             ),
         ));
@@ -980,7 +989,8 @@ mod tests {
     use crate::launch::ProcessGroup;
     use crate::launch::tests::short_temp;
     use gpui_pilot_protocol::{
-        A11Y_FRAMES_VERSION, HOLD_VERSION, Modifier, PICK_FAIL_VERSION, PickAnswer, Request,
+        A11Y_FRAMES_VERSION, HOLD_VERSION, KeyPhase, MIN_HOST_VERSION, Modifier, PICK_FAIL_VERSION,
+        PickAnswer, Request,
     };
     use serde_json::json;
     use std::os::unix::process::CommandExt;
@@ -1133,6 +1143,7 @@ mod tests {
         let key = Request::Key {
             keys: "escape".into(),
             settle_ms: 0,
+            phase: None,
         };
         assert_eq!(
             driver.call(key, Duration::ZERO).unwrap_err().code(),
@@ -1915,9 +1926,31 @@ mod tests {
         let key = Request::Key {
             keys: "escape".into(),
             settle_ms: 0,
+            phase: None,
         };
         let crashed = driver.call(key, Duration::ZERO).unwrap_err();
         assert_eq!(crashed.code(), ErrorCode::AppCrashed);
         assert_eq!(driver.base(), root);
+    }
+
+    #[test]
+    fn held_keys_are_refused_for_a_host_before_protocol_fifteen() {
+        let key = |phase| Request::Key {
+            keys: "shift".into(),
+            settle_ms: 0,
+            phase,
+        };
+        for phase in [KeyPhase::Down, KeyPhase::Up] {
+            let error = refuse_unsupported(&key(Some(phase)), KEY_HOLD_VERSION - 1).unwrap_err();
+            assert_eq!(error.code(), ErrorCode::Unsupported);
+            assert!(
+                error.error.message.contains("v0.13.0")
+                    && error.error.message.contains("protocol 14"),
+                "{}",
+                error.error.message
+            );
+            assert!(refuse_unsupported(&key(Some(phase)), KEY_HOLD_VERSION).is_ok());
+        }
+        assert!(refuse_unsupported(&key(None), MIN_HOST_VERSION).is_ok());
     }
 }
