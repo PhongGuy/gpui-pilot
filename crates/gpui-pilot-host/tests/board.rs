@@ -413,7 +413,7 @@ fn escape_during_a_handle_drag_restores_the_shape_and_the_release_commits_nothin
     assert_eq!(grown, (280., 180.), "the resize is live while held");
     assert_eq!(size, (200., 140.), "Escape restores the size");
     assert!(
-        line.ends_with(" resized=0 cancelled=1 moved=left"),
+        line.ends_with(" resized=0 cancelled=1 moved=left keys=escape-down,escape-up move_mods="),
         "{line}"
     );
 }
@@ -439,7 +439,9 @@ fn releasing_a_handle_drag_commits_once_and_a_buttonless_move_reads_none() {
         .await;
         let committed = size_and_line(&h, "shape-1");
         assert!(
-            committed.1.ends_with(" resized=1 cancelled=0 moved=left"),
+            committed
+                .1
+                .ends_with(" resized=1 cancelled=0 moved=left move_mods="),
             "{}",
             committed.1
         );
@@ -454,7 +456,7 @@ fn releasing_a_handle_drag_commits_once_and_a_buttonless_move_reads_none() {
     );
     assert_eq!(size, (290., 190.));
     assert!(
-        line.ends_with(" resized=1 cancelled=0 moved=none"),
+        line.ends_with(" resized=1 cancelled=0 moved=none move_mods="),
         "{line}"
     );
 }
@@ -524,7 +526,7 @@ fn a_held_drag_cancelled_by_escape_leaves_the_shape_and_commits_nothing() {
     );
     assert_eq!(size, (200., 140.));
     assert!(
-        line.ends_with(" resized=0 cancelled=1 moved=left"),
+        line.ends_with(" resized=0 cancelled=1 moved=left keys=escape-down,escape-up move_mods="),
         "{line}"
     );
 }
@@ -573,7 +575,7 @@ fn a_held_drag_continued_and_released_commits_once_with_the_button_on_every_move
     assert_eq!(held, [true, true, false]);
     assert_eq!(size, (280., 180.));
     assert!(
-        line.ends_with(" resized=1 cancelled=0 moved=left"),
+        line.ends_with(" resized=1 cancelled=0 moved=left move_mods="),
         "{line}"
     );
 }
@@ -671,7 +673,7 @@ fn while_held_pointer_requests_are_refused_and_the_hold_survives() {
         "{mismatch:?}"
     );
     assert!(
-        line.ends_with(" resized=1 cancelled=0 moved=left"),
+        line.ends_with(" resized=1 cancelled=0 moved=left move_mods="),
         "the refusals sent nothing: {line}"
     );
 }
@@ -713,7 +715,7 @@ fn a_continuation_to_a_missing_target_sends_nothing_and_keeps_the_hold() {
         "{released:?}"
     );
     assert!(
-        line.ends_with(" resized=1 cancelled=0 moved=left"),
+        line.ends_with(" resized=1 cancelled=0 moved=left move_mods="),
         "the failed continuation sent nothing: {line}"
     );
 }

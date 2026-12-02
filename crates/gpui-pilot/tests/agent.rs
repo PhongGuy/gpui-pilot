@@ -1333,7 +1333,9 @@ fn a_session_drag_held_across_escape_commits_nothing() {
         settle_ms: 500,
         phase: None,
     });
-    agent.wait_state("clicks=0 name=\"\" resized=0 cancelled=1 moved=left");
+    agent.wait_state(
+        "clicks=0 name=\"\" resized=0 cancelled=1 moved=left keys=escape-down,escape-up move_mods=",
+    );
     let released = agent.ok(drag_on(None, false));
     assert!(
         matches!(released, Reply::Drag { held: false, .. }),
@@ -1354,7 +1356,9 @@ fn a_session_drag_held_across_escape_commits_nothing() {
         }),
         false,
     ));
-    agent.wait_state("clicks=0 name=\"\" resized=1 cancelled=1 moved=left");
+    agent.wait_state(
+        "clicks=0 name=\"\" resized=1 cancelled=1 moved=left keys=escape-down,escape-up move_mods=",
+    );
     assert_eq!(agent.ok(Request::Close), Reply::Closed);
 }
 

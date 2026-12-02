@@ -19,11 +19,11 @@ use gpui_kit::component::{TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Bounds, DragMoveEvent, ElementId, Entity, ExternalPaths, GlobalElementId,
-    InspectorElementId, Interactivity, KeyDownEvent, LayoutId, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, PromptLevel, Role,
-    ScrollDelta, ScrollEvent, TestSupportExt as _, UniformListScrollHandle, Window,
-    WindowAppearance, WindowDecorations, WindowHandle, WindowOptions, accesskit, canvas, div, fill,
-    point, px, rgb, size, uniform_list,
+    InspectorElementId, Interactivity, KeyDownEvent, KeyUpEvent, LayoutId, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, PathPromptOptions, Pixels,
+    PromptLevel, Role, ScrollDelta, ScrollEvent, TestSupportExt as _, UniformListScrollHandle,
+    Window, WindowAppearance, WindowDecorations, WindowHandle, WindowOptions, accesskit, canvas,
+    div, fill, point, px, rgb, size, uniform_list,
 };
 
 gpui_kit::actions!(pilot_demo, [Pick]);
@@ -231,6 +231,12 @@ pub struct DemoView {
     moved: Option<&'static str>,
     board_focus: gpui_kit::FocusHandle,
     board_origin: Rc<Cell<gpui_kit::Point<Pixels>>>,
+    /// The board's key events as `<keystroke>-down|up|repeat`, whether Space is down, the
+    /// modifiers the latest pressed move carried, and the pointer a Space pan last saw.
+    key_log: Vec<String>,
+    space_down: bool,
+    move_mods: Option<String>,
+    panning: Option<gpui_kit::Point<Pixels>>,
     /// On `--popover`, the window shows only a click-opened kit popover over observed rows.
     pub popover: bool,
     /// Clicks on the popover's `pop-item`, and on any of the `under-*` rows below it.
@@ -393,6 +399,10 @@ impl DemoView {
             moved: None,
             board_focus: cx.focus_handle(),
             board_origin: Rc::new(Cell::new(gpui_kit::Point::default())),
+            key_log: Vec::new(),
+            space_down: false,
+            move_mods: None,
+            panning: None,
             popover: false,
             pop_clicks: 0,
             under_clicks: 0,
@@ -613,6 +623,15 @@ impl DemoView {
                 " resized={} cancelled={} moved={button}",
                 self.resized, self.cancelled
             ));
+        }
+        if !self.key_log.is_empty() {
+            line.push_str(&format!(" keys={}", self.key_log.join(",")));
+        }
+        if let Some(names) = &self.move_mods {
+            line.push_str(&format!(" move_mods={names}"));
+        }
+        if self.pan != (0., 0.) {
+            line.push_str(&format!(" pan={:.0},{:.0}", self.pan.0, self.pan.1));
         }
         line
     }
@@ -1373,6 +1392,15 @@ impl Render for DemoView {
 }
 
 impl DemoView {
+    /// Appends `<keystroke>-<phase>` to the board's key log; Space also tracks `space_down`.
+    fn log_key(&mut self, keystroke: &gpui_kit::Keystroke, phase: &str) {
+        if keystroke.key == "space" {
+            self.space_down = phase != "up";
+        }
+        let key = keystroke.unparse(OperatingSystem::Linux);
+        self.key_log.push(format!("{key}-{phase}"));
+    }
+
     pub fn shape(&self, id: &str) -> Option<&Shape> {
         self.shapes.iter().find(|s| s.id == id)
     }
@@ -1422,6 +1450,18 @@ impl DemoView {
             .size_full()
             .p(px(16.))
             .gap(px(8.))
+            // As on the default layout, record the modifiers each press and release carried.
+            .capture_any_mouse_down(cx.listener(
+                |view: &mut Self, event: &MouseDownEvent, _, cx| {
+                    view.down_mods = modifier_names(event.modifiers);
+                    view.up_mods.clear();
+                    cx.notify();
+                },
+            ))
+            .capture_any_mouse_up(cx.listener(|view: &mut Self, event: &MouseUpEvent, _, cx| {
+                view.up_mods = modifier_names(event.modifiers);
+                cx.notify();
+            }))
             .child(Button::new("pan").label("Pan").on_click(cx.listener(
                 |view: &mut Self, _, _, cx| {
                     if view.board_autopan_armed {
@@ -1478,22 +1518,36 @@ impl DemoView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|view: &mut Self, event: &MouseDownEvent, window, cx| {
+                            // Any press focuses the board for its key log; an empty spot
+                            // pressed while Space is down starts a pan.
+                            view.board_focus.focus(window, cx);
                             match view.board_hit(event.position) {
                                 Some(BoardHit::Handle(i)) => {
                                     let s = &view.shapes[i];
                                     view.resizing = Some((i, (s.w, s.h)));
-                                    view.board_focus.focus(window, cx);
                                 }
                                 Some(BoardHit::Shape(i)) => {
                                     view.shapes[i].selected = !view.shapes[i].selected
                                 }
-                                None => return,
+                                None if view.space_down => view.panning = Some(event.position),
+                                None => {}
                             }
                             cx.notify();
                         }),
                     )
                     .on_mouse_move(
                         cx.listener(|view: &mut Self, event: &MouseMoveEvent, _, cx| {
+                            if event.pressed_button.is_some() {
+                                view.move_mods = Some(modifier_names(event.modifiers));
+                                cx.notify();
+                            }
+                            if let Some(last) = view.panning
+                                && event.pressed_button == Some(MouseButton::Left)
+                            {
+                                view.pan.0 += f32::from(event.position.x - last.x);
+                                view.pan.1 += f32::from(event.position.y - last.y);
+                                view.panning = Some(event.position);
+                            }
                             let Some((i, _)) = view.resizing else { return };
                             view.moved = Some(match event.pressed_button {
                                 Some(MouseButton::Left) => "left",
@@ -1514,6 +1568,7 @@ impl DemoView {
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|view: &mut Self, _: &MouseUpEvent, _, cx| {
+                            view.panning = None;
                             if view.resizing.take().is_some() {
                                 view.resized += 1;
                                 cx.notify();
@@ -1522,6 +1577,9 @@ impl DemoView {
                     )
                     // Escape cancels a resize in flight, so the release that follows commits nothing.
                     .on_key_down(cx.listener(|view: &mut Self, event: &KeyDownEvent, _, cx| {
+                        let phase = if event.is_held { "repeat" } else { "down" };
+                        view.log_key(&event.keystroke, phase);
+                        cx.notify();
                         if event.keystroke.key != "escape" {
                             return;
                         }
@@ -1530,6 +1588,10 @@ impl DemoView {
                             view.cancelled += 1;
                             cx.notify();
                         }
+                    }))
+                    .on_key_up(cx.listener(|view: &mut Self, event: &KeyUpEvent, _, cx| {
+                        view.log_key(&event.keystroke, "up");
+                        cx.notify();
                     }))
                     // The canvas fills the board, so its prepaint origin is the board's corner for
                     // the hit test; it paints shapes, then handles, in push order.
