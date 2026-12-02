@@ -33,6 +33,8 @@ pub fn is_reserved(key: &str) -> bool {
 
 const SESSION_CONF: &str = "/usr/share/dbus-1/session.conf";
 const BROKER_LAUNCH: &str = "/usr/bin/dbus-broker-launch";
+/// The `kcminputrc` `[Keyboard]` line that stops KWin repeating a held key.
+const REPEAT_OFF_ENTRY: &str = "KeyRepeat=nothing";
 
 /// The sandbox's network: none at all, or a user-mode stack from `pasta` that forwards only
 /// `Sandbox::host_ports` to the host.
@@ -374,6 +376,9 @@ impl Sandbox {
         private_file(&self.dir.join("session.conf"))?.write_all(conf.as_bytes())?;
         private_file(&config.join("kxkbrc"))?
             .write_all(b"[Layout]\nLayoutList=us\nVariantList=altgr-intl\nUse=true\n")?;
+        // A held key must not repeat; see docs/research/2026-12-02-held-keys-session.md.
+        private_file(&config.join("kcminputrc"))?
+            .write_all(format!("[Keyboard]\n{REPEAT_OFF_ENTRY}\n").as_bytes())?;
         private_file(&config.join("kwinoutputconfig.json"))?
             .write_all(self.output_config().as_bytes())?;
         Ok(())
@@ -735,6 +740,9 @@ mod tests {
         }
         let kxkbrc = std::fs::read_to_string(s.home().join(".config/kxkbrc")).unwrap();
         assert!(kxkbrc.contains("LayoutList=us") && kxkbrc.contains("VariantList=altgr-intl"));
+        let kcminputrc = std::fs::read_to_string(s.home().join(".config/kcminputrc")).unwrap();
+        assert!(kcminputrc.starts_with("[Keyboard]\n"), "{kcminputrc}");
+        assert!(kcminputrc.contains(REPEAT_OFF_ENTRY), "{kcminputrc}");
         let text = std::fs::read_to_string(s.home().join(".config/kwinoutputconfig.json")).unwrap();
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
         let output = &json[0]["data"][0];
