@@ -23,6 +23,14 @@ pub enum Run {
     Paste(String),
 }
 
+/// A key `key hold` keeps down: its evdev code, whether it is a modifier, and its reply name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HeldKey {
+    pub(crate) name: String,
+    pub(crate) code: u32,
+    pub(crate) modifier: bool,
+}
+
 /// The xkb keymap the session types through.
 pub struct Keymap {
     keymap: xkb::Keymap,
@@ -235,6 +243,40 @@ impl Keymap {
         Some(keys)
     }
 
+    /// The key one hold token names: a lone `shift`, `ctrl`, `alt` or `super` (and GPUI's
+    /// aliases), or a key whose chord needs no modifier; `InvalidKeystroke` otherwise, so a
+    /// chord, `fn`, `A` or a US-shifted symbol such as `&` cannot be held.
+    pub(crate) fn held_key(&self, token: &str) -> Result<HeldKey, SessionError> {
+        let refused = || {
+            SessionError::InvalidKeystroke(format!(
+                "{token}: hold a lone shift, ctrl, alt or super, or a key without modifiers"
+            ))
+        };
+        let modifier = match token {
+            "shift" => Some(Modifier::Shift),
+            "ctrl" | "control" => Some(Modifier::Ctrl),
+            "alt" => Some(Modifier::Alt),
+            "super" | "cmd" | "win" | "platform" => Some(Modifier::Super),
+            _ => None,
+        };
+        if let Some(modifier) = modifier {
+            let code = self.modifier(modifier).ok_or_else(refused)?;
+            return Ok(HeldKey {
+                name: format!("{modifier:?}").to_lowercase(),
+                code,
+                modifier: true,
+            });
+        }
+        match self.keystroke(token) {
+            Ok(chord) if chord.mods.is_empty() => Ok(HeldKey {
+                name: token.to_string(),
+                code: chord.key,
+                modifier: false,
+            }),
+            _ => Err(refused()),
+        }
+    }
+
     /// The evdev code of `modifier`'s left key, the one `keystroke` presses for it; `None` when
     /// the keymap has no such key.
     pub(crate) fn modifier(&self, modifier: Modifier) -> Option<u32> {
@@ -371,6 +413,24 @@ mod tests {
                 k.modifier(modifier),
                 Some(k.keystroke(stroke).unwrap().mods[0]),
                 "{modifier:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_lone_modifiers_and_plain_keys_can_be_held() {
+        let k = keymap();
+        let held = |token| k.held_key(token).map(|h| (h.name, h.code, h.modifier));
+        assert_eq!(held("shift").unwrap(), ("shift".into(), 42, true));
+        assert_eq!(held("control").unwrap(), ("ctrl".into(), 29, true));
+        assert_eq!(held("cmd").unwrap(), ("super".into(), 125, true));
+        assert_eq!(held("space").unwrap(), ("space".into(), 57, false));
+        assert_eq!(held("a").unwrap(), ("a".into(), 30, false));
+        assert_eq!(held("-").unwrap(), ("-".into(), 12, false));
+        for bad in ["ctrl-a", "A", "&", "fn", "fn-a", "bogus", ""] {
+            assert!(
+                matches!(k.held_key(bad), Err(SessionError::InvalidKeystroke(_))),
+                "{bad:?}"
             );
         }
     }

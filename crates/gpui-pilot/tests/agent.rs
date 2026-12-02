@@ -1398,3 +1398,174 @@ fn a_restart_while_held_releases_the_button_and_says_so() {
     agent.wait_state("clicks=1 name=\"\"");
     assert_eq!(agent.ok(Request::Close), Reply::Closed);
 }
+
+fn key(keys: &str, phase: Option<gpui_pilot_protocol::KeyPhase>) -> Request {
+    Request::Key {
+        keys: keys.into(),
+        settle_ms: 500,
+        phase,
+    }
+}
+
+#[test]
+fn a_session_shift_held_across_a_click_arrives_with_the_click() {
+    if !session_tests() {
+        return;
+    }
+    use gpui_pilot_protocol::KeyPhase::{Down, Up};
+    let (mut agent, _) = Agent::start(PROTOCOL_VERSION);
+    let Reply::Key { held, .. } = agent.ok(key("shift", Some(Down))) else {
+        panic!()
+    };
+    assert_eq!(held, ["shift"]);
+    agent.ok(click(id("count"), 5000));
+    agent.wait_state("clicks=1 name=\"\" down=shift up=shift");
+    let mut ctrl = click(id("count"), 5000);
+    if let Request::Click { modifiers, .. } = &mut ctrl {
+        *modifiers = vec![Modifier::Ctrl];
+    }
+    agent.ok(ctrl);
+    agent.wait_state("clicks=2 name=\"\" down=ctrl+shift up=ctrl+shift");
+    agent.ok(click(id("count"), 5000));
+    agent.wait_state("clicks=3 name=\"\" down=shift up=shift");
+    let typed = agent.err(Request::Type {
+        text: "x".into(),
+        target: Some(id("name")),
+        timeout_ms: 1000,
+        settle_ms: 0,
+    });
+    assert_eq!(typed.code, ErrorCode::InvalidArgument, "{typed:?}");
+    let pick = agent.err(Request::PickFile {
+        answer: PickAnswer::Cancel,
+        settle_ms: 0,
+        timeout_ms: Some(0),
+    });
+    assert!(pick.message.contains("keys are held"), "{pick:?}");
+    let Reply::Key { held, .. } = agent.ok(key("shift", Some(Up))) else {
+        panic!()
+    };
+    assert!(held.is_empty());
+    agent.ok(click(id("count"), 5000));
+    agent.wait_state("clicks=4 name=\"\"");
+    assert_eq!(agent.ok(Request::Close), Reply::Closed);
+}
+
+#[test]
+fn a_session_space_held_for_a_second_goes_down_once_and_pans() {
+    if !session_tests() {
+        return;
+    }
+    use gpui_pilot_protocol::KeyPhase::{Down, Up};
+    let (mut agent, _) = Agent::start_with_args(PROTOCOL_VERSION, &[], &["--board"]);
+    let Reply::Tree { nodes, .. } = agent.ok(tree(None, Some(id("shape-1")), 15_000)) else {
+        panic!()
+    };
+    // The board's element id never reaches AT-SPI, so it is found as the window's canvas.
+    let board = nodes
+        .iter()
+        .find(|n| n.role.as_deref() == Some("Canvas"))
+        .unwrap()
+        .bounds
+        .clone();
+    let shape = nodes
+        .iter()
+        .find(|n| n.id.as_deref() == Some("shape-1"))
+        .unwrap()
+        .bounds
+        .clone();
+    let from = Target::Point {
+        x: board.x + 500.,
+        y: board.y + 250.,
+    };
+    let to = Target::Point {
+        x: board.x + 560.,
+        y: board.y + 290.,
+    };
+    agent.ok(click(from.clone(), 5000));
+    agent.ok(key("space", Some(Down)));
+    std::thread::sleep(Duration::from_millis(1200));
+    agent.ok(Request::Drag {
+        from,
+        to,
+        steps: 6,
+        button: gpui_pilot_protocol::MouseButton::Left,
+        modifiers: Vec::new(),
+        hold: false,
+        timeout_ms: 5000,
+        settle_ms: 500,
+    });
+    agent.ok(key("space", Some(Up)));
+    let Reply::Tree { nodes, .. } = agent.ok(tree(None, Some(id("shape-1")), 5000)) else {
+        panic!()
+    };
+    let moved = nodes
+        .iter()
+        .find(|n| n.id.as_deref() == Some("shape-1"))
+        .unwrap()
+        .bounds
+        .clone();
+    assert!(
+        (moved.x - shape.x - 60.).abs() <= 2. && (moved.y - shape.y - 40.).abs() <= 2.,
+        "{shape:?} -> {moved:?}"
+    );
+    agent.wait_state(&format!(
+        "clicks=0 name=\"\" keys=space-down,space-up move_mods= pan={:.0},{:.0}",
+        moved.x - shape.x,
+        moved.y - shape.y
+    ));
+    assert_eq!(agent.ok(Request::Close), Reply::Closed);
+}
+
+#[test]
+fn a_restart_releases_held_keys_and_says_so() {
+    if !session_tests() {
+        return;
+    }
+    use gpui_pilot_protocol::KeyPhase::{Down, Up};
+    let (mut agent, _) = Agent::start_with(PROTOCOL_VERSION, &["PILOT_DEMO_RESTART=1"]);
+    agent.wait_state("opened");
+    agent.ok(key("shift", Some(Down)));
+    std::fs::write(agent.dir.path().join("data/restart"), "").unwrap();
+    agent.wait_state("restarting");
+    agent.wait_state("opened");
+    agent.ok(tree(None, Some(id("count")), 15_000));
+    let late = agent.err(key("shift", Some(Up)));
+    assert!(late.message.contains("restarted"), "{late:?}");
+    agent.ok(click(id("count"), 5000));
+    agent.wait_state("clicks=1 name=\"\"");
+    assert_eq!(agent.ok(Request::Close), Reply::Closed);
+}
+
+#[test]
+fn a_session_drag_on_names_where_its_step_started() {
+    if !session_tests() {
+        return;
+    }
+    let (mut agent, _) = Agent::start_with_args(PROTOCOL_VERSION, &[], &["--board"]);
+    let Reply::Tree { nodes, .. } = agent.ok(tree(None, Some(id("handle-1-se")), 15_000)) else {
+        panic!()
+    };
+    let handle = nodes
+        .iter()
+        .find(|n| n.id.as_deref() == Some("handle-1-se"))
+        .unwrap()
+        .bounds
+        .clone();
+    let to = Target::Point {
+        x: handle.x + 80.,
+        y: handle.y + 40.,
+    };
+    let Reply::Drag {
+        to: first_to,
+        start: None,
+        ..
+    } = agent.ok(held_board_drag(to))
+    else {
+        panic!("a drag names no start")
+    };
+    let Reply::Drag { start, .. } = agent.ok(drag_on(None, false)) else {
+        panic!()
+    };
+    assert_eq!(start, Some(Box::new(first_to)));
+    assert_eq!(agent.ok(Request::Close), Reply::Closed);
+}

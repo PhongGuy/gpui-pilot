@@ -22,7 +22,7 @@ use crate::SessionError;
 use crate::clipboard;
 use crate::eis::Eis;
 use crate::isolation::check_desktop;
-use crate::keymap::{Keymap, Run};
+use crate::keymap::{HeldKey, Keymap, Run};
 use crate::portal::{PortalWatch, dialog_text, file_uri_path, pending, response_after};
 use crate::sandbox::{Output, WAYLAND_SOCKET};
 
@@ -259,6 +259,8 @@ pub struct Session {
     clipboard: bool,
     /// The client rect of the last geometry read, and the pid it belongs to.
     client: Option<(u32, Rect)>,
+    /// Keys `key hold` left down, in press order.
+    keys_held: Vec<HeldKey>,
 }
 
 impl Session {
@@ -376,6 +378,7 @@ impl Session {
             watch,
             clipboard,
             client: None,
+            keys_held: Vec::new(),
         };
         Ok(session)
     }
@@ -732,7 +735,8 @@ impl Session {
             let code = self.keymap.modifier(modifier).ok_or_else(|| {
                 SessionError::InvalidKeystroke(format!("{modifier:?}").to_lowercase())
             })?;
-            if !codes.contains(&code) {
+            // A held modifier is already down and must stay down after the call.
+            if !codes.contains(&code) && !self.keys_held.iter().any(|h| h.code == code) {
                 codes.push(code);
             }
         }
@@ -764,9 +768,74 @@ impl Session {
     }
 
     /// Sends space-separated GPUI keystrokes such as `backspace shift-a`, all checked first.
+    /// Held modifiers fold in by staying down, so chords skip their codes; naming a held key
+    /// is `InvalidArgument`.
     pub fn keys(&mut self, keys: &str) -> Result<(), SessionError> {
-        let chords = self.keymap.sequence(keys)?;
+        let mut chords = self.keymap.sequence(keys)?;
+        for chord in &mut chords {
+            if let Some(held) = self.keys_held.iter().find(|h| h.code == chord.key) {
+                return Err(SessionError::InvalidArgument(format!(
+                    "`{}` is held; release it with key first",
+                    held.name
+                )));
+            }
+            chord
+                .mods
+                .retain(|code| !self.keys_held.iter().any(|h| h.code == *code));
+        }
         chords.iter().try_for_each(|chord| self.eis.chord(chord))
+    }
+
+    /// The names of the keys held down, in press order.
+    pub fn held_keys(&self) -> Vec<String> {
+        self.keys_held.iter().map(|h| h.name.clone()).collect()
+    }
+
+    /// Presses the space-separated `keys` in one frame and keeps them down; every token is
+    /// checked against the held set first, and a failed frame lets them up again and leaves
+    /// the set as it was. Returns the held names after.
+    pub fn hold_keys(&mut self, keys: &str) -> Result<Vec<String>, SessionError> {
+        let tokens = self.hold_tokens(keys)?;
+        let next = held_after(&self.keys_held, &tokens, true)?;
+        let codes: Vec<u32> = tokens.iter().map(|k| k.code).collect();
+        if let Err(error) = self.eis.keys_down(&codes) {
+            let _ = self.eis.keys_up(&codes);
+            return Err(error);
+        }
+        self.keys_held = next;
+        Ok(self.held_keys())
+    }
+
+    /// Lets the space-separated held `keys` up in one frame; each must be held. Returns the
+    /// held names after.
+    pub fn release_keys(&mut self, keys: &str) -> Result<Vec<String>, SessionError> {
+        let tokens = self.hold_tokens(keys)?;
+        let next = held_after(&self.keys_held, &tokens, false)?;
+        let codes: Vec<u32> = tokens.iter().map(|k| k.code).collect();
+        self.eis.keys_up(&codes)?;
+        self.keys_held = next;
+        Ok(self.held_keys())
+    }
+
+    /// Lets every held key up and forgets the set, even when the frame fails; true when any
+    /// key was held.
+    pub fn release_held_keys(&mut self) -> Result<bool, SessionError> {
+        let codes: Vec<u32> = self.keys_held.drain(..).map(|k| k.code).collect();
+        if codes.is_empty() {
+            return Ok(false);
+        }
+        self.eis.keys_up(&codes).map(|()| true)
+    }
+
+    fn hold_tokens(&self, keys: &str) -> Result<Vec<HeldKey>, SessionError> {
+        let tokens: Vec<HeldKey> = keys
+            .split_whitespace()
+            .map(|token| self.keymap.held_key(token))
+            .collect::<Result<_, _>>()?;
+        if tokens.is_empty() {
+            return Err(SessionError::InvalidKeystroke("no keys were given".into()));
+        }
+        Ok(tokens)
     }
 
     /// Sets the clipboard when `set` is given, then reads it. `Unsupported` without data control.
@@ -1256,6 +1325,45 @@ send("FramesReady", JSON.stringify({{token: token, windows: found.length}}));
     )
 }
 
+/// The held set after holding (`down`) or releasing `keys`, or the first refusal: a key held
+/// twice, a second key besides modifiers, or a release of a key not held.
+fn held_after(
+    held: &[HeldKey],
+    keys: &[HeldKey],
+    down: bool,
+) -> Result<Vec<HeldKey>, SessionError> {
+    let mut next = held.to_vec();
+    for key in keys {
+        let at = next.iter().position(|h| h.code == key.code);
+        match (down, at) {
+            (true, Some(_)) => {
+                return Err(SessionError::InvalidArgument(format!(
+                    "`{}` is already held",
+                    key.name
+                )));
+            }
+            // GPUI's Wayland key repeat tracks one keycode, so one non-modifier at a time.
+            (true, None) if !key.modifier && next.iter().any(|h| !h.modifier) => {
+                return Err(SessionError::InvalidArgument(format!(
+                    "`{}`: only one key besides modifiers can be held",
+                    key.name
+                )));
+            }
+            (true, None) => next.push(key.clone()),
+            (false, Some(at)) => {
+                next.remove(at);
+            }
+            (false, None) => {
+                return Err(SessionError::InvalidArgument(format!(
+                    "`{}` is not held",
+                    key.name
+                )));
+            }
+        }
+    }
+    Ok(next)
+}
+
 /// Runs `body` between `press` and `release`. Once the press succeeds the release is always
 /// attempted, so a failed move never leaves the button held; the first error is returned.
 fn held<S, E>(
@@ -1620,6 +1728,34 @@ mod tests {
         );
         assert_eq!(result, Err("no press"));
         assert!(log.is_empty(), "nothing runs without the press: {log:?}");
+    }
+
+    fn held_key(name: &str, code: u32, modifier: bool) -> HeldKey {
+        HeldKey {
+            name: name.into(),
+            code,
+            modifier,
+        }
+    }
+
+    #[test]
+    fn the_held_set_refuses_doubles_a_second_key_and_unknown_releases() {
+        let keys = [
+            held_key("shift", 42, true),
+            held_key("space", 57, false),
+            held_key("a", 30, false),
+        ];
+        let (shift, space, a) = (&keys[0..1], &keys[1..2], &keys[2..3]);
+        let both = held_after(&[], &keys[0..2], true).unwrap();
+        assert_eq!(both, &keys[0..2]);
+        let refused = |result: Result<Vec<HeldKey>, SessionError>| match result {
+            Err(SessionError::InvalidArgument(message)) => message,
+            other => panic!("expected a refusal: {other:?}"),
+        };
+        assert!(refused(held_after(&both, shift, true)).contains("already held"));
+        assert!(refused(held_after(&both, a, true)).contains("only one key"));
+        assert!(refused(held_after(shift, a, false)).contains("not held"));
+        assert_eq!(held_after(&both, shift, false).unwrap(), space);
     }
 
     #[test]
