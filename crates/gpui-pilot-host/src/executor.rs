@@ -220,6 +220,7 @@ impl Pilot {
                 steps,
                 button,
                 modifiers,
+                hold: _,
                 timeout_ms,
                 settle_ms,
             } => {
@@ -252,9 +253,11 @@ impl Pilot {
                 Ok(Reply::Drag {
                     from: start.node,
                     to: end.node,
+                    held: false,
                     settled,
                 })
             }
+            Request::DragOn { .. } => Err(unsupported("held drags are not implemented yet")),
             Request::Drop {
                 target,
                 paths,

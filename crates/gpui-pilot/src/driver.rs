@@ -1556,6 +1556,7 @@ mod tests {
             steps: 1,
             button: MouseButton::Left,
             modifiers,
+            hold: false,
             timeout_ms: 0,
             settle_ms: 0,
         };
@@ -1585,6 +1586,7 @@ mod tests {
             steps: 1,
             button,
             modifiers: Vec::new(),
+            hold: false,
             timeout_ms: 0,
             settle_ms: 0,
         };

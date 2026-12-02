@@ -635,21 +635,29 @@ fn drag_reaches_the_app_and_dialog_is_unsupported_in_session_mode() {
         "{hello:?}"
     );
     agent.wait_state("opened");
-    let Reply::Drag { from, to, settled } = agent.ok(Request::Drag {
+    let Reply::Drag {
+        from,
+        to,
+        held,
+        settled,
+    } = agent.ok(Request::Drag {
         from: id("chip"),
         to: id("dropzone"),
         steps: 10,
         button: gpui_pilot_protocol::MouseButton::Left,
         modifiers: Vec::new(),
+        hold: false,
         timeout_ms: 5000,
         settle_ms: 2000,
-    }) else {
+    })
+    else {
         panic!("not a drag")
     };
     assert_eq!(
         (from.id.as_deref(), to.id.as_deref()),
         (Some("chip"), Some("dropzone"))
     );
+    assert!(!held, "a plain drag releases at `to`");
     assert!(settled);
     agent.wait_state("clicks=0 name=\"\" dropped=1");
     let error = agent.err(Request::Dialog {
@@ -752,6 +760,7 @@ fn modifier_clicks_and_drags_reach_the_session_app_with_their_modifiers() {
         steps: 10,
         button: gpui_pilot_protocol::MouseButton::Left,
         modifiers: vec![Modifier::Shift],
+        hold: false,
         timeout_ms: 5000,
         settle_ms: 2000,
     });
@@ -776,6 +785,7 @@ fn a_right_drag_reaches_the_session_app_with_the_right_button_held() {
         steps: 10,
         button: gpui_pilot_protocol::MouseButton::Right,
         modifiers: Vec::new(),
+        hold: false,
         timeout_ms: 5000,
         settle_ms: 2000,
     });

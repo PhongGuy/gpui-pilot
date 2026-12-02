@@ -760,6 +760,7 @@ impl DragArgs {
             steps: self.steps,
             button: self.button.into(),
             modifiers: self.modifiers.into_iter().map(Modifier::from).collect(),
+            hold: false,
             timeout_ms: self.timeout_ms,
             settle_ms: self.settle_ms,
         })

@@ -334,6 +334,7 @@ fn version_four_adds_drag_and_dialogs() {
         steps: 10,
         button: MouseButton::Left,
         modifiers: Vec::new(),
+        hold: false,
         timeout_ms: 5000,
         settle_ms: 2000,
     };
@@ -602,6 +603,7 @@ fn version_eight_adds_click_and_drag_modifiers() {
         steps: 10,
         button: MouseButton::Left,
         modifiers: vec![Modifier::Alt],
+        hold: false,
         timeout_ms: 5000,
         settle_ms: 2000,
     };
@@ -635,6 +637,7 @@ fn a_drag_names_its_button_only_when_it_is_not_left() {
         steps: 10,
         button,
         modifiers: Vec::new(),
+        hold: false,
         timeout_ms: 5000,
         settle_ms: 2000,
     };
@@ -833,7 +836,6 @@ fn version_twelve_records_frames_with_accessibility_on() {
 
 #[test]
 fn version_thirteen_carries_the_appearance_and_a_failing_pick() {
-    assert_eq!(PROTOCOL_VERSION, 13);
     assert_eq!(gpui_pilot_protocol::APPEARANCE_VERSION, 13);
     assert_eq!(gpui_pilot_protocol::PICK_FAIL_VERSION, 13);
 
@@ -895,4 +897,70 @@ fn version_thirteen_carries_the_appearance_and_a_failing_pick() {
         serde_json::from_value::<Reply>(serde_json::to_value(&reply).unwrap()).unwrap(),
         reply
     );
+}
+
+#[test]
+fn version_fourteen_holds_a_drag_across_calls() {
+    assert_eq!(PROTOCOL_VERSION, 14);
+    assert_eq!(gpui_pilot_protocol::HOLD_VERSION, 14);
+    let at = |x| Target::Point { x, y: 2.0 };
+    let drag = |hold| Request::Drag {
+        from: at(1.0),
+        to: at(3.0),
+        steps: 2,
+        button: MouseButton::Left,
+        modifiers: Vec::new(),
+        hold,
+        timeout_ms: 5,
+        settle_ms: 6,
+    };
+    let plain = serde_json::to_value(drag(false)).unwrap();
+    assert!(
+        plain.get("hold").is_none(),
+        "a plain drag is the protocol 13 frame: {plain}"
+    );
+    assert_eq!(
+        serde_json::to_value(drag(true)).unwrap()["hold"],
+        json!(true)
+    );
+    round_trip(drag(true));
+
+    let on = Request::DragOn {
+        to: None,
+        steps: 3,
+        button: None,
+        hold: false,
+        timeout_ms: 5,
+        settle_ms: 6,
+    };
+    assert_eq!(
+        serde_json::to_value(&on).unwrap(),
+        json!({"op": "drag_on", "steps": 3, "timeout_ms": 5, "settle_ms": 6})
+    );
+    round_trip(on);
+    round_trip(Request::DragOn {
+        to: Some(at(4.0)),
+        steps: 1,
+        button: Some(MouseButton::Right),
+        hold: true,
+        timeout_ms: 0,
+        settle_ms: 0,
+    });
+
+    let node = Node::new(Vec::new(), Rect::new(0.0, 0.0, 1.0, 1.0), true, 0);
+    let reply = |held| Reply::Drag {
+        from: node.clone(),
+        to: node.clone(),
+        held,
+        settled: true,
+    };
+    let released = serde_json::to_value(reply(false)).unwrap();
+    assert!(released.get("held").is_none(), "{released}");
+    assert_eq!(
+        serde_json::from_value::<Reply>(released).unwrap(),
+        reply(false)
+    );
+    let held = serde_json::to_value(reply(true)).unwrap();
+    assert_eq!(held["held"], json!(true));
+    assert_eq!(serde_json::from_value::<Reply>(held).unwrap(), reply(true));
 }

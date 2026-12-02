@@ -847,6 +847,7 @@ impl Agent {
                 steps,
                 button,
                 modifiers,
+                hold: _,
                 timeout_ms,
                 settle_ms,
             } => {
@@ -861,9 +862,14 @@ impl Agent {
                 Ok(Reply::Drag {
                     from: start.node,
                     to: end.node,
+                    held: false,
                     settled,
                 })
             }
+            Request::DragOn { .. } => Err(Failure::Pilot(PilotError::new(
+                ErrorCode::Unsupported,
+                "held drags are not implemented yet",
+            ))),
             // A data-device drag has no EIS or portal path into the private session yet.
             Request::Drop { .. } => Err(Failure::Pilot(PilotError::new(
                 ErrorCode::Unsupported,

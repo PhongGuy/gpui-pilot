@@ -260,6 +260,7 @@ fn dragging_a_handle_by_id_grows_its_shape() {
             steps: 10,
             button: MouseButton::Left,
             modifiers: Vec::new(),
+            hold: false,
             timeout_ms: 1000,
             settle_ms: 2000,
         };
