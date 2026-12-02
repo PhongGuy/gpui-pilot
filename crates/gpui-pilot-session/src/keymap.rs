@@ -249,7 +249,7 @@ impl Keymap {
     pub(crate) fn held_key(&self, token: &str) -> Result<HeldKey, SessionError> {
         let refused = || {
             SessionError::InvalidKeystroke(format!(
-                "{token}: hold a lone shift, ctrl, alt or super, or a key without modifiers"
+                "{token:?}: hold a lone shift, ctrl, alt or super, or a key without modifiers"
             ))
         };
         let modifier = match token {
@@ -428,8 +428,9 @@ mod tests {
         assert_eq!(held("a").unwrap(), ("a".into(), 30, false));
         assert_eq!(held("-").unwrap(), ("-".into(), 12, false));
         for bad in ["ctrl-a", "A", "&", "fn", "fn-a", "bogus", ""] {
+            let quoted = format!("{bad:?}: ");
             assert!(
-                matches!(k.held_key(bad), Err(SessionError::InvalidKeystroke(_))),
+                matches!(k.held_key(bad), Err(SessionError::InvalidKeystroke(ref s)) if s.starts_with(&quoted)),
                 "{bad:?}"
             );
         }
