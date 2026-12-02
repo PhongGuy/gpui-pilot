@@ -101,7 +101,8 @@ impl Pilot {
             .main_window()
             .ok_or_else(|| not_running("the app has no open window"))?;
         // A waiting prompt would swallow input in a real window, so refuse it before any
-        // target is resolved. `DragOn` stays out of this list so a held button can always be released.
+        // target is resolved. `DragOn` stays out of this list so a held button can always be
+        // released.
         if matches!(
             request,
             Request::Click { .. }
@@ -317,7 +318,9 @@ impl Pilot {
                         "no button is held; start a drag with from and hold: true",
                     )
                 })?;
-                if button.is_some_and(|button| button != held.button) {
+                if let Some(button) = button
+                    && button != held.button
+                {
                     return Err(PilotError::new(
                         ErrorCode::InvalidArgument,
                         format!("the held button is {:?}, not {button:?}", held.button),

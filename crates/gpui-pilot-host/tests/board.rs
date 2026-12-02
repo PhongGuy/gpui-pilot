@@ -665,11 +665,54 @@ fn while_held_pointer_requests_are_refused_and_the_hold_survives() {
         "{idle:?}"
     );
     assert!(
-        matches!(&mismatch, Outcome::Err(e) if e.code == ErrorCode::InvalidArgument),
+        matches!(&mismatch, Outcome::Err(e) if e.code == ErrorCode::InvalidArgument
+            && e.message == "the held button is Left, not Right"),
         "{mismatch:?}"
     );
     assert!(
         line.ends_with(" resized=1 cancelled=0 moved=left"),
         "the refusals sent nothing: {line}"
+    );
+}
+
+#[test]
+fn a_continuation_to_a_missing_target_sends_nothing_and_keeps_the_hold() {
+    let (missing, released, line) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_board(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let board = named(&tree_nodes(&pilot, &mut h).await, "board")
+            .bounds
+            .clone();
+        let to = Target::Point {
+            x: board.x + 300.,
+            y: board.y + 200.,
+        };
+        let started = pilot
+            .handle(held_drag(id("handle-1-se"), to, true), &mut h.cx)
+            .await;
+        assert!(
+            matches!(started, Outcome::Ok(Reply::Drag { held: true, .. })),
+            "{started:?}"
+        );
+        let nowhere = Request::DragOn {
+            to: Some(id("nope")),
+            steps: 2,
+            button: None,
+            hold: false,
+            timeout_ms: 0,
+            settle_ms: 0,
+        };
+        let missing = pilot.handle(nowhere, &mut h.cx).await;
+        let released = pilot.handle(drag_on(None, None, false), &mut h.cx).await;
+        (missing, released, size_and_line(&h, "shape-1").1)
+    });
+    assert!(matches!(missing, Outcome::Err(_)), "{missing:?}");
+    assert!(
+        matches!(released, Outcome::Ok(Reply::Drag { held: false, .. })),
+        "{released:?}"
+    );
+    assert!(
+        line.ends_with(" resized=1 cancelled=0 moved=left"),
+        "the failed continuation sent nothing: {line}"
     );
 }
