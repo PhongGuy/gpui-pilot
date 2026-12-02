@@ -7,8 +7,11 @@ use std::time::Duration;
 use common::{Harness, first_frame, with_demo};
 use gpui_kit::{AppContext as _, point, px};
 use gpui_pilot_host::{
-    click_events, dispatch_events, dispatch_keystrokes, drag_move, drag_press, drag_release,
+    Pilot, click_events, dispatch_events, dispatch_keystrokes, drag_move, drag_press, drag_release,
     parse_keys, settle,
+};
+use gpui_pilot_protocol::{
+    ErrorCode, KeyPhase, MouseButton, Outcome, Reply, Request, Segment, Target,
 };
 
 async fn open_board(h: &mut Harness) {
@@ -92,4 +95,254 @@ fn the_board_logs_keys_move_modifiers_and_pans_with_space() {
         "{panned}"
     );
     assert_eq!(size, (200., 140.), "a pan moves no shape");
+}
+
+fn id(text: &str) -> Target {
+    Target::Id {
+        id: vec![Segment::Str(text.into())],
+    }
+}
+
+fn key(keys: &str, phase: Option<KeyPhase>) -> Request {
+    Request::Key {
+        keys: keys.into(),
+        settle_ms: 500,
+        phase,
+    }
+}
+
+fn held_of(outcome: &Outcome) -> Vec<String> {
+    match outcome {
+        Outcome::Ok(Reply::Key { held, .. }) => held.clone(),
+        other => panic!("expected a key reply: {other:?}"),
+    }
+}
+
+fn code_of(outcome: &Outcome) -> ErrorCode {
+    match outcome {
+        Outcome::Err(e) => e.code,
+        other => panic!("expected an error: {other:?}"),
+    }
+}
+
+#[test]
+fn held_keys_go_down_once_and_up_on_release() {
+    let (down, partial, up, log) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_board(&mut h).await;
+        let empty = board_at(&mut h, 500., 250.);
+        let pilot = Pilot::new(h.platform.clone());
+        let at = Target::Point {
+            x: f32::from(empty.x),
+            y: f32::from(empty.y),
+        };
+        let click = Request::Click {
+            target: at,
+            button: MouseButton::Left,
+            count: 1,
+            modifiers: Vec::new(),
+            timeout_ms: 1000,
+            settle_ms: 500,
+        };
+        assert!(matches!(
+            pilot.handle(click, &mut h.cx).await,
+            Outcome::Ok(_)
+        ));
+        let down = held_of(
+            &pilot
+                .handle(key("shift space", Some(KeyPhase::Down)), &mut h.cx)
+                .await,
+        );
+        h.cx.background_executor()
+            .timer(Duration::from_millis(600))
+            .await;
+        let partial = held_of(
+            &pilot
+                .handle(key("space", Some(KeyPhase::Up)), &mut h.cx)
+                .await,
+        );
+        let up = held_of(
+            &pilot
+                .handle(key("shift", Some(KeyPhase::Up)), &mut h.cx)
+                .await,
+        );
+        (down, partial, up, line(&h))
+    });
+    assert_eq!(down, ["shift", "space"]);
+    assert_eq!(partial, ["shift"]);
+    assert!(up.is_empty());
+    assert!(
+        log.ends_with(" keys=shift-space-down,shift-space-up"),
+        "one KeyDown, no repeat: {log}"
+    );
+}
+
+#[test]
+fn releasing_shift_keeps_space_and_clears_the_modifiers() {
+    let mods = with_demo(640., 400., 1.0, |mut h| async move {
+        open_board(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        held_of(
+            &pilot
+                .handle(key("shift space", Some(KeyPhase::Down)), &mut h.cx)
+                .await,
+        );
+        held_of(
+            &pilot
+                .handle(key("shift", Some(KeyPhase::Up)), &mut h.cx)
+                .await,
+        );
+        let mods = h.window.update(&mut h.cx, |_, w, _| w.modifiers()).unwrap();
+        held_of(
+            &pilot
+                .handle(key("space", Some(KeyPhase::Up)), &mut h.cx)
+                .await,
+        );
+        mods
+    });
+    assert!(!mods.shift && !mods.control, "{mods:?}");
+}
+
+#[test]
+fn bad_tokens_are_refused_and_change_nothing() {
+    let (codes, still) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_board(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        held_of(
+            &pilot
+                .handle(key("space", Some(KeyPhase::Down)), &mut h.cx)
+                .await,
+        );
+        let mut codes = Vec::new();
+        for (keys, phase) in [
+            ("ctrl-a", KeyPhase::Down),
+            ("A", KeyPhase::Down),
+            ("fn", KeyPhase::Down),
+            ("space", KeyPhase::Down),
+            ("a", KeyPhase::Down),
+            ("shift a", KeyPhase::Down),
+            ("shift", KeyPhase::Up),
+        ] {
+            codes.push(code_of(
+                &pilot.handle(key(keys, Some(phase)), &mut h.cx).await,
+            ));
+        }
+        codes.push(code_of(&pilot.handle(key("space", None), &mut h.cx).await));
+        let still = held_of(
+            &pilot
+                .handle(key("ctrl", Some(KeyPhase::Down)), &mut h.cx)
+                .await,
+        );
+        (codes, still)
+    });
+    use ErrorCode::{InvalidArgument as Arg, InvalidKeystroke as Stroke};
+    assert_eq!(codes, [Stroke, Stroke, Stroke, Arg, Arg, Arg, Arg, Arg]);
+    assert_eq!(
+        still,
+        ["space", "ctrl"],
+        "the refused `shift a` held nothing"
+    );
+}
+
+#[test]
+fn a_full_press_folds_in_held_ctrl() {
+    let log = with_demo(640., 400., 1.0, |mut h| async move {
+        open_board(&mut h).await;
+        let empty = board_at(&mut h, 500., 250.);
+        raw(
+            &mut h,
+            gpui_pilot_host::click_events(
+                empty,
+                gpui_kit::MouseButton::Left,
+                1,
+                Default::default(),
+            ),
+        )
+        .await;
+        let pilot = Pilot::new(h.platform.clone());
+        held_of(
+            &pilot
+                .handle(key("ctrl", Some(KeyPhase::Down)), &mut h.cx)
+                .await,
+        );
+        assert!(matches!(
+            pilot.handle(key("z", None), &mut h.cx).await,
+            Outcome::Ok(_)
+        ));
+        held_of(
+            &pilot
+                .handle(key("ctrl", Some(KeyPhase::Up)), &mut h.cx)
+                .await,
+        );
+        line(&h)
+    });
+    assert!(log.ends_with(" keys=ctrl-z-down,ctrl-z-up"), "{log}");
+}
+
+#[test]
+fn type_and_drop_are_refused_while_keys_are_held() {
+    let (typed, dropped, name) = with_demo(640., 400., 1.0, |mut h| async move {
+        first_frame(&h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        held_of(
+            &pilot
+                .handle(key("shift", Some(KeyPhase::Down)), &mut h.cx)
+                .await,
+        );
+        let typed = pilot
+            .handle(
+                Request::Type {
+                    text: "hi".into(),
+                    target: Some(id("name")),
+                    timeout_ms: 1000,
+                    settle_ms: 0,
+                },
+                &mut h.cx,
+            )
+            .await;
+        let dropped = pilot
+            .handle(
+                Request::Drop {
+                    target: id("name"),
+                    paths: vec!["/x".into()],
+                    cancel: false,
+                    timeout_ms: 1000,
+                    settle_ms: 0,
+                },
+                &mut h.cx,
+            )
+            .await;
+        let name = h.demo.read_with(&h.cx, |d, cx| d.name_text(cx));
+        (typed, dropped, name)
+    });
+    for outcome in [&typed, &dropped] {
+        assert!(
+            matches!(outcome, Outcome::Err(e) if e.code == ErrorCode::InvalidArgument
+            && e.message.contains("keys are held; release them with key")),
+            "{outcome:?}"
+        );
+    }
+    assert_eq!(name, "");
+}
+
+#[test]
+fn a_release_passes_a_pending_prompt_but_a_hold_does_not() {
+    let (released, held) = with_demo(640., 400., 1.0, |mut h| async move {
+        first_frame(&h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        held_of(
+            &pilot
+                .handle(key("shift", Some(KeyPhase::Down)), &mut h.cx)
+                .await,
+        );
+        common::click_id(&mut h, "ask").await;
+        let released = pilot
+            .handle(key("shift", Some(KeyPhase::Up)), &mut h.cx)
+            .await;
+        let held = pilot
+            .handle(key("ctrl", Some(KeyPhase::Down)), &mut h.cx)
+            .await;
+        (released, held)
+    });
+    assert!(held_of(&released).is_empty());
+    assert_eq!(code_of(&held), ErrorCode::Occluded);
 }

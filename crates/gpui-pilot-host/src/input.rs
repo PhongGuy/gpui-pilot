@@ -22,7 +22,7 @@ fn holding(modifiers: Modifiers, events: Vec<PlatformInput>) -> Vec<PlatformInpu
 }
 
 /// The platform's report that the held modifiers are now `modifiers`.
-fn changed_to(modifiers: Modifiers) -> PlatformInput {
+pub(crate) fn changed_to(modifiers: Modifiers) -> PlatformInput {
     PlatformInput::ModifiersChanged(ModifiersChangedEvent {
         modifiers,
         ..Default::default()
@@ -287,7 +287,7 @@ pub fn dispatch_events(window: &mut Window, cx: &mut App, events: Vec<PlatformIn
 
 /// The modifiers a keystroke of only modifiers holds (`shift`, `ctrl-shift`), or `None` when
 /// it names any other key. `Keystroke::parse` turns a lone modifier into the key itself.
-fn modifier_only(keystroke: &Keystroke) -> Option<Modifiers> {
+pub(crate) fn modifier_only(keystroke: &Keystroke) -> Option<Modifiers> {
     let mut held = keystroke.modifiers;
     match keystroke.key.as_str() {
         "shift" => held.shift = true,
@@ -306,12 +306,24 @@ fn modifier_only(keystroke: &Keystroke) -> Option<Modifiers> {
 /// modifiers is a modifier change and its release, as Linux platforms deliver it, so it never
 /// enters keyboard modality, which would hide hover and tooltips.
 pub fn dispatch_keystrokes(window: &mut Window, cx: &mut App, keystrokes: Vec<Keystroke>) {
-    for keystroke in keystrokes {
-        if let Some(held) = modifier_only(&keystroke) {
+    press_keystrokes(window, cx, keystrokes, Modifiers::default());
+}
+
+/// `dispatch_keystrokes` with `held` modifiers already down: each keystroke carries them, and
+/// a lone modifier's release returns to `held`, never to none.
+pub(crate) fn press_keystrokes(
+    window: &mut Window,
+    cx: &mut App,
+    keystrokes: Vec<Keystroke>,
+    held: Modifiers,
+) {
+    for mut keystroke in keystrokes {
+        if let Some(pressed) = modifier_only(&keystroke) {
+            window.dispatch_event(changed_to(held | pressed), cx);
             window.dispatch_event(changed_to(held), cx);
-            window.dispatch_event(changed_to(Modifiers::default()), cx);
             continue;
         }
+        keystroke.modifiers |= held;
         window.dispatch_keystroke(keystroke.clone(), cx);
         window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
     }

@@ -9,16 +9,17 @@ use std::{
 };
 
 use gpui_kit::{
-    AppContext as _, AsyncApp, Bounds, ExternalPaths, FileDropEvent, InputEvent as _, Pixels,
-    Point, PromptLevel, Window, point, px,
+    AppContext as _, AsyncApp, Bounds, ExternalPaths, FileDropEvent, InputEvent as _, KeyDownEvent,
+    KeyUpEvent, Keystroke, Modifiers, Pixels, PlatformInput, Point, PromptLevel, Window, point, px,
 };
 use gpui_pilot_protocol::{
-    Answered, BuildInfo, DialogInfo, DialogLevel, ErrorCode, Modifier, MouseButton, Node, Outcome,
-    PickAnswer, PilotError, PromptInfo, PromptKind, Recorder, Rect, Reply, Request, Target,
-    WaitUntil, Wheel, WindowInfo, hover_wait_ms,
+    Answered, BuildInfo, DialogInfo, DialogLevel, ErrorCode, KeyPhase, Modifier, MouseButton, Node,
+    Outcome, PickAnswer, PilotError, PromptInfo, PromptKind, Recorder, Rect, Reply, Request,
+    Target, WaitUntil, Wheel, WindowInfo, hover_wait_ms,
 };
 use image::{ImageFormat, imageops};
 
+use crate::input::{changed_to, modifier_only, press_keystrokes};
 use crate::{
     Actionable, Dialog, Frame, Layering, MAX_NOTCHES, NOTCH_MS_RANGE, Observed, PathPrompt,
     PilotPlatform, PilotWindow, PromptAnswered, Resolved, a11y_only, actionable, authored,
@@ -39,6 +40,8 @@ pub struct Pilot {
     platform: Rc<PilotPlatform>,
     /// The drag whose button is still down between calls (`Drag { hold }` to `DragOn`).
     held: RefCell<Option<Held>>,
+    /// Keys left down by `key` with `hold`, in press order, each a bare key with no modifiers.
+    keys_held: RefCell<Vec<Keystroke>>,
 }
 
 /// A held drag: its button, the element it started on, and where the pointer rests.
@@ -50,6 +53,7 @@ struct Held {
 }
 
 const HELD: &str = "a button is held; release it with drag";
+const KEYS_HELD: &str = "keys are held; release them with key";
 
 type Handled<T> = Result<T, PilotError>;
 
@@ -58,7 +62,13 @@ impl Pilot {
         Self {
             platform,
             held: RefCell::new(None),
+            keys_held: RefCell::new(Vec::new()),
         }
+    }
+
+    /// The modifiers `key` with `hold` left down, which every key and pointer event carries.
+    pub(crate) fn held_modifiers(&self) -> Modifiers {
+        modifiers_of(&self.keys_held.borrow())
     }
 
     /// Handles every request except `Hello` and `Close`, which belong to the socket loop.
@@ -96,18 +106,27 @@ impl Pilot {
         {
             return Err(PilotError::new(ErrorCode::InvalidArgument, HELD));
         }
+        // Typed text and a file drop would arrive with the held keys' modifiers.
+        if !self.keys_held.borrow().is_empty()
+            && matches!(request, Request::Type { .. } | Request::Drop { .. })
+        {
+            return Err(PilotError::new(ErrorCode::InvalidArgument, KEYS_HELD));
+        }
         let window = self
             .platform
             .main_window()
             .ok_or_else(|| not_running("the app has no open window"))?;
         // A waiting prompt would swallow input in a real window, so refuse it before any
-        // target is resolved. `DragOn` stays out of this list so a held button can always be
-        // released.
+        // target is resolved. `DragOn` and a key release stay out of this list so a held
+        // button or key can always be released.
         if matches!(
             request,
             Request::Click { .. }
                 | Request::Type { .. }
-                | Request::Key { .. }
+                | Request::Key {
+                    phase: None | Some(KeyPhase::Down),
+                    ..
+                }
                 | Request::Scroll { .. }
                 | Request::Hover { .. }
                 | Request::Drag { .. }
@@ -178,11 +197,26 @@ impl Pilot {
                 let settled = self.settle(&window, cx, settle_ms).await;
                 Ok(Reply::Type { settled, masked })
             }
-            // Held keys arrive with the host's held set; until then a phase is refused.
-            Request::Key { phase: Some(_), .. } => Err(PilotError::new(
-                ErrorCode::Unsupported,
-                "held keys are not built yet",
-            )),
+            Request::Key {
+                keys,
+                settle_ms,
+                phase: Some(phase),
+            } => {
+                let keys = parse_keys(&keys)
+                    .map_err(|error| PilotError::new(ErrorCode::InvalidKeystroke, error))?;
+                let (held, events) = held_events(&self.keys_held.borrow(), keys, phase)?;
+                on_window(&window, cx, |window, cx| {
+                    dispatch_events(window, cx, events);
+                    Ok(())
+                })?;
+                let names = held.iter().map(held_name).collect();
+                *self.keys_held.borrow_mut() = held;
+                let settled = self.settle(&window, cx, settle_ms).await;
+                Ok(Reply::Key {
+                    settled,
+                    held: names,
+                })
+            }
             Request::Key {
                 keys,
                 settle_ms,
@@ -190,14 +224,22 @@ impl Pilot {
             } => {
                 let keys = parse_keys(&keys)
                     .map_err(|error| PilotError::new(ErrorCode::InvalidKeystroke, error))?;
+                let held = self.keys_held.borrow().clone();
+                if let Some(key) = keys.iter().find(|k| held.iter().any(|h| h.key == k.key)) {
+                    return Err(PilotError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("`{}` is held; release it with key first", held_name(key)),
+                    ));
+                }
+                let modifiers = self.held_modifiers();
                 on_window(&window, cx, |window, cx| {
-                    dispatch_keystrokes(window, cx, keys);
+                    press_keystrokes(window, cx, keys, modifiers);
                     Ok(())
                 })?;
                 let settled = self.settle(&window, cx, settle_ms).await;
                 Ok(Reply::Key {
                     settled,
-                    held: Vec::new(),
+                    held: held.iter().map(held_name).collect(),
                 })
             }
             Request::Scroll {
@@ -910,6 +952,99 @@ impl Pilot {
 
 /// Runs `f` on the window inside one app update; a closed window or a quitting app is
 /// `NotRunning`. `update_window` leaves the root view unleased, so dispatch can redraw it.
+/// The modifiers among `held` keys.
+fn modifiers_of(held: &[Keystroke]) -> Modifiers {
+    held.iter()
+        .filter_map(modifier_only)
+        .fold(Modifiers::default(), |all, one| all | one)
+}
+
+/// A held key's name in replies: `ctrl` and `super` for GPUI's `control` and `platform`.
+fn held_name(key: &Keystroke) -> String {
+    match key.key.as_str() {
+        "control" => "ctrl".into(),
+        "platform" => "super".into(),
+        other => other.into(),
+    }
+}
+
+/// Validates a hold or release of `keys` against the `held` set and returns the set after it
+/// with the events that get there; nothing is sent when any key is refused. A held key goes
+/// down once and never repeats; a release reports the modifiers still held.
+fn held_events(
+    held: &[Keystroke],
+    keys: Vec<Keystroke>,
+    phase: KeyPhase,
+) -> Handled<(Vec<Keystroke>, Vec<PlatformInput>)> {
+    let mut next = held.to_vec();
+    let mut events = Vec::new();
+    for key in keys {
+        if key.modifiers != Modifiers::default() || key.key == "function" {
+            return Err(PilotError::new(
+                ErrorCode::InvalidKeystroke,
+                format!(
+                    "{:?}: hold a lone shift, ctrl, alt or super, or a key without modifiers",
+                    key.unparse(gpui_kit::OperatingSystem::Linux)
+                ),
+            ));
+        }
+        let name = held_name(&key);
+        let is_modifier = modifier_only(&key).is_some();
+        match phase {
+            KeyPhase::Down => {
+                if next.iter().any(|h| h.key == key.key) {
+                    return Err(PilotError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("`{name}` is already held"),
+                    ));
+                }
+                // GPUI's Wayland key repeat tracks one keycode, so one non-modifier at a time.
+                if !is_modifier && next.iter().any(|h| modifier_only(h).is_none()) {
+                    return Err(PilotError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("`{name}`: only one key besides modifiers can be held"),
+                    ));
+                }
+                next.push(key.clone());
+                let modifiers = modifiers_of(&next);
+                events.push(if is_modifier {
+                    changed_to(modifiers)
+                } else {
+                    PlatformInput::KeyDown(KeyDownEvent {
+                        keystroke: Keystroke { modifiers, ..key },
+                        is_held: false,
+                        prefer_character_input: false,
+                    })
+                });
+            }
+            KeyPhase::Up => {
+                let Some(at) = next.iter().position(|h| h.key == key.key) else {
+                    return Err(PilotError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("`{name}` is not held"),
+                    ));
+                };
+                next.remove(at);
+                let modifiers = modifiers_of(&next);
+                events.push(if is_modifier {
+                    changed_to(modifiers)
+                } else {
+                    PlatformInput::KeyUp(KeyUpEvent {
+                        keystroke: Keystroke { modifiers, ..key },
+                    })
+                });
+            }
+            _ => {
+                return Err(PilotError::new(
+                    ErrorCode::InvalidArgument,
+                    "unknown key phase",
+                ));
+            }
+        }
+    }
+    Ok((next, events))
+}
+
 fn on_window<T>(
     window: &PilotWindow,
     cx: &mut AsyncApp,
