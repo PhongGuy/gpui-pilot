@@ -228,7 +228,7 @@ fn refuse_unsupported(request: &Request, host_version: u32) -> Result<(), ToolEr
         return Err(ToolError::new(
             ErrorCode::Unsupported,
             format!(
-                "`hold` on drag needs a host built from v0.12.0 or later; \
+                "a held or continued drag needs a host built from v0.12.0 or later; \
                  this host speaks protocol {host_version}"
             ),
         ));
