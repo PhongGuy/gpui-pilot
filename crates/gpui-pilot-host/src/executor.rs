@@ -2,14 +2,15 @@
 //! window, and a settle wait, and answers it with a protocol outcome.
 
 use std::{
+    cell::RefCell,
     path::Path,
     rc::Rc,
     time::{Duration, Instant},
 };
 
 use gpui_kit::{
-    AppContext as _, AsyncApp, Bounds, ExternalPaths, FileDropEvent, InputEvent as _, PromptLevel,
-    Window, point, px,
+    AppContext as _, AsyncApp, Bounds, ExternalPaths, FileDropEvent, InputEvent as _, Pixels,
+    Point, PromptLevel, Window, point, px,
 };
 use gpui_pilot_protocol::{
     Answered, BuildInfo, DialogInfo, DialogLevel, ErrorCode, Modifier, MouseButton, Node, Outcome,
@@ -36,13 +37,28 @@ const FRAME_WAIT: Duration = Duration::from_secs(2);
 /// Executes protocol requests against the app running on one `PilotPlatform`.
 pub struct Pilot {
     platform: Rc<PilotPlatform>,
+    /// The drag whose button is still down between calls (`Drag { hold }` to `DragOn`).
+    held: RefCell<Option<Held>>,
 }
+
+/// A held drag: its button, the element it started on, and where the pointer rests.
+#[derive(Clone)]
+struct Held {
+    button: MouseButton,
+    from: Node,
+    at: Point<Pixels>,
+}
+
+const HELD: &str = "a button is held; release it with drag";
 
 type Handled<T> = Result<T, PilotError>;
 
 impl Pilot {
     pub fn new(platform: Rc<PilotPlatform>) -> Self {
-        Self { platform }
+        Self {
+            platform,
+            held: RefCell::new(None),
+        }
     }
 
     /// Handles every request except `Hello` and `Close`, which belong to the socket loop.
@@ -60,12 +76,32 @@ impl Pilot {
                 "hello and close are handled by the socket loop, not the executor",
             ));
         }
+        // Anything that moves the pointer or closes the window would tell the app the button
+        // is up, so it is refused before any input while a drag is held.
+        if self.held.borrow().is_some()
+            && matches!(
+                request,
+                Request::Click { .. }
+                    | Request::Hover { .. }
+                    | Request::Scroll { .. }
+                    | Request::Drop { .. }
+                    | Request::Resize { .. }
+                    | Request::Type {
+                        target: Some(_),
+                        ..
+                    }
+                    | Request::Drag { .. }
+                    | Request::CloseWindow { .. }
+            )
+        {
+            return Err(PilotError::new(ErrorCode::InvalidArgument, HELD));
+        }
         let window = self
             .platform
             .main_window()
             .ok_or_else(|| not_running("the app has no open window"))?;
         // A waiting prompt would swallow input in a real window, so refuse it before any
-        // target is resolved.
+        // target is resolved. `DragOn` stays out of this list so a held button can always be released.
         if matches!(
             request,
             Request::Click { .. }
@@ -220,11 +256,12 @@ impl Pilot {
                 steps,
                 button,
                 modifiers,
-                hold: _,
+                hold,
                 timeout_ms,
                 settle_ms,
             } => {
                 let modifiers = gpui_modifiers(&modifiers)?;
+                let held_button = button;
                 let button = gpui_button(button)?;
                 // The drop end is only observed; the source must be enabled, as a click target
                 // must, and is pressed once both ends are actionable.
@@ -244,20 +281,100 @@ impl Pilot {
                         Ok(())
                     })?;
                 }
-                self.platform.pilot_timers().timer(POLL).await;
-                on_window(&window, cx, |window, cx| {
-                    dispatch_events(window, cx, drag_release(end.at, button, modifiers));
-                    Ok(())
-                })?;
+                // A held drag skips the release and leaves the button down for `DragOn`.
+                if hold {
+                    *self.held.borrow_mut() = Some(Held {
+                        button: held_button,
+                        from: start.node.clone(),
+                        at: end.at,
+                    });
+                } else {
+                    self.platform.pilot_timers().timer(POLL).await;
+                    on_window(&window, cx, |window, cx| {
+                        dispatch_events(window, cx, drag_release(end.at, button, modifiers));
+                        Ok(())
+                    })?;
+                }
                 let settled = self.settle(&window, cx, settle_ms).await;
                 Ok(Reply::Drag {
                     from: start.node,
                     to: end.node,
-                    held: false,
+                    held: hold,
                     settled,
                 })
             }
-            Request::DragOn { .. } => Err(unsupported("held drags are not implemented yet")),
+            Request::DragOn {
+                to,
+                steps,
+                button,
+                hold,
+                timeout_ms,
+                settle_ms,
+            } => {
+                let held = self.held.borrow().clone().ok_or_else(|| {
+                    PilotError::new(
+                        ErrorCode::InvalidArgument,
+                        "no button is held; start a drag with from and hold: true",
+                    )
+                })?;
+                if button.is_some_and(|button| button != held.button) {
+                    return Err(PilotError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("the held button is {:?}, not {button:?}", held.button),
+                    ));
+                }
+                let pressed = gpui_button(held.button)?;
+                // The end is only observed, so a failure here sends nothing and keeps the hold;
+                // an omitted `to` names the element under the resting pointer.
+                let to = to.unwrap_or(Target::Point {
+                    x: held.at.x.into(),
+                    y: held.at.y.into(),
+                });
+                let end = self
+                    .act(&window, cx, &to, timeout_ms, false, |_, _, _| {})
+                    .await?;
+                // Every move carries the button, so GPUI's drag survives; once input is sent a
+                // failure releases and drops the hold.
+                *self.held.borrow_mut() = None;
+                let none = gpui_kit::Modifiers::default();
+                let moved = async {
+                    for at in drag_path(held.at, end.at, steps.clamp(1, 100)) {
+                        self.platform.pilot_timers().timer(POLL).await;
+                        on_window(&window, cx, |window, cx| {
+                            dispatch_events(window, cx, vec![drag_move(at, pressed, none)]);
+                            Ok(())
+                        })?;
+                    }
+                    Ok::<_, PilotError>(())
+                }
+                .await;
+                if let Err(error) = moved {
+                    let _ = on_window(&window, cx, |window, cx| {
+                        dispatch_events(window, cx, drag_release(end.at, pressed, none));
+                        Ok(())
+                    });
+                    return Err(error);
+                }
+                if hold {
+                    *self.held.borrow_mut() = Some(Held {
+                        at: end.at,
+                        ..held.clone()
+                    });
+                } else {
+                    self.platform.pilot_timers().timer(POLL).await;
+                    on_window(&window, cx, |window, cx| {
+                        dispatch_events(window, cx, drag_release(end.at, pressed, none));
+                        Ok(())
+                    })?;
+                }
+                let settled = self.settle(&window, cx, settle_ms).await;
+                Ok(Reply::Drag {
+                    from: held.from,
+                    to: end.node,
+                    held: hold,
+                    settled,
+                })
+            }
             Request::Drop {
                 target,
                 paths,

@@ -458,3 +458,218 @@ fn releasing_a_handle_drag_commits_once_and_a_buttonless_move_reads_none() {
         "{line}"
     );
 }
+
+fn held_drag(from: Target, to: Target, hold: bool) -> Request {
+    Request::Drag {
+        from,
+        to,
+        steps: 4,
+        button: MouseButton::Left,
+        modifiers: Vec::new(),
+        hold,
+        timeout_ms: 1000,
+        settle_ms: 1000,
+    }
+}
+
+fn drag_on(to: Option<Target>, button: Option<MouseButton>, hold: bool) -> Request {
+    Request::DragOn {
+        to,
+        steps: 2,
+        button,
+        hold,
+        timeout_ms: 1000,
+        settle_ms: 1000,
+    }
+}
+
+fn refused_held(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Err(e)
+        if e.code == ErrorCode::InvalidArgument && e.message.contains("a button is held"))
+}
+
+#[test]
+fn a_held_drag_cancelled_by_escape_leaves_the_shape_and_commits_nothing() {
+    let (started, released, line, size) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_board(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let board = named(&tree_nodes(&pilot, &mut h).await, "board")
+            .bounds
+            .clone();
+        let to = Target::Point {
+            x: board.x + 300.,
+            y: board.y + 200.,
+        };
+        let started = pilot
+            .handle(held_drag(id("handle-1-se"), to, true), &mut h.cx)
+            .await;
+        let key = Request::Key {
+            keys: "escape".into(),
+            settle_ms: 500,
+        };
+        assert!(matches!(pilot.handle(key, &mut h.cx).await, Outcome::Ok(_)));
+        let released = pilot.handle(drag_on(None, None, false), &mut h.cx).await;
+        let (size, line) = size_and_line(&h, "shape-1");
+        (started, released, line, size)
+    });
+    assert!(
+        matches!(started, Outcome::Ok(Reply::Drag { held: true, .. })),
+        "{started:?}"
+    );
+    assert!(
+        matches!(&released, Outcome::Ok(Reply::Drag { held: false, from, .. })
+            if from.path.last() == Some(&Segment::Str("handle-1-se".into()))),
+        "{released:?}"
+    );
+    assert_eq!(size, (200., 140.));
+    assert!(
+        line.ends_with(" resized=0 cancelled=1 moved=left"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_held_drag_continued_and_released_commits_once_with_the_button_on_every_move() {
+    let (outcomes, line, size) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_board(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let board = named(&tree_nodes(&pilot, &mut h).await, "board")
+            .bounds
+            .clone();
+        let p = |x: f32, y: f32| Target::Point {
+            x: board.x + x,
+            y: board.y + y,
+        };
+        let mut outcomes = Vec::new();
+        outcomes.push(
+            pilot
+                .handle(held_drag(id("handle-1-se"), p(250., 170.), true), &mut h.cx)
+                .await,
+        );
+        outcomes.push(
+            pilot
+                .handle(drag_on(Some(p(280., 190.)), None, true), &mut h.cx)
+                .await,
+        );
+        outcomes.push(
+            pilot
+                .handle(
+                    drag_on(Some(p(300., 200.)), Some(MouseButton::Left), false),
+                    &mut h.cx,
+                )
+                .await,
+        );
+        let (size, line) = size_and_line(&h, "shape-1");
+        (outcomes, line, size)
+    });
+    let held: Vec<_> = outcomes
+        .iter()
+        .map(|o| match o {
+            Outcome::Ok(Reply::Drag { held, .. }) => *held,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(held, [true, true, false]);
+    assert_eq!(size, (280., 180.));
+    assert!(
+        line.ends_with(" resized=1 cancelled=0 moved=left"),
+        "{line}"
+    );
+}
+
+#[test]
+fn while_held_pointer_requests_are_refused_and_the_hold_survives() {
+    let (refusals, idle, mismatch, line) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_board(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let idle = pilot.handle(drag_on(None, None, false), &mut h.cx).await;
+        let board = named(&tree_nodes(&pilot, &mut h).await, "board")
+            .bounds
+            .clone();
+        let p = Target::Point {
+            x: board.x + 300.,
+            y: board.y + 200.,
+        };
+        let started = pilot
+            .handle(held_drag(id("handle-1-se"), p.clone(), true), &mut h.cx)
+            .await;
+        assert!(
+            matches!(started, Outcome::Ok(Reply::Drag { held: true, .. })),
+            "{started:?}"
+        );
+        let requests = vec![
+            Request::Click {
+                target: p.clone(),
+                button: MouseButton::Left,
+                count: 1,
+                modifiers: Vec::new(),
+                timeout_ms: 0,
+                settle_ms: 0,
+            },
+            Request::Hover {
+                target: p.clone(),
+                timeout_ms: 0,
+                settle_ms: 0,
+            },
+            Request::Scroll {
+                target: p.clone(),
+                dx: 0.,
+                dy: 10.,
+                modifiers: Vec::new(),
+                wheel: None,
+                timeout_ms: 0,
+                settle_ms: 0,
+            },
+            Request::Drop {
+                target: p.clone(),
+                paths: vec!["/x".into()],
+                cancel: false,
+                timeout_ms: 0,
+                settle_ms: 0,
+            },
+            Request::Resize {
+                width: 700.,
+                height: 450.,
+                settle_ms: 0,
+            },
+            Request::Type {
+                text: "a".into(),
+                target: Some(p.clone()),
+                timeout_ms: 0,
+                settle_ms: 0,
+            },
+            held_drag(p.clone(), p.clone(), false),
+            Request::CloseWindow {
+                timeout_ms: 0,
+                settle_ms: 0,
+            },
+        ];
+        let mut refusals = Vec::new();
+        for request in requests {
+            refusals.push(refused_held(&pilot.handle(request, &mut h.cx).await));
+        }
+        let mismatch = pilot
+            .handle(drag_on(None, Some(MouseButton::Right), false), &mut h.cx)
+            .await;
+        let released = pilot.handle(drag_on(None, None, false), &mut h.cx).await;
+        assert!(
+            matches!(released, Outcome::Ok(Reply::Drag { held: false, .. })),
+            "{released:?}"
+        );
+        (refusals, idle, mismatch, size_and_line(&h, "shape-1").1)
+    });
+    assert_eq!(refusals, [true; 8]);
+    assert!(
+        matches!(&idle, Outcome::Err(e) if e.code == ErrorCode::InvalidArgument
+            && e.message.contains("no button is held")),
+        "{idle:?}"
+    );
+    assert!(
+        matches!(&mismatch, Outcome::Err(e) if e.code == ErrorCode::InvalidArgument),
+        "{mismatch:?}"
+    );
+    assert!(
+        line.ends_with(" resized=1 cancelled=0 moved=left"),
+        "the refusals sent nothing: {line}"
+    );
+}
