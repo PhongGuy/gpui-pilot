@@ -232,7 +232,7 @@ impl PilotServer {
     }
 
     #[tool(
-        description = "Press a keystroke such as `enter` or `ctrl-s`. A key of only modifiers (`shift`, `ctrl-shift`) is a modifier change, as on a desktop, so hover and a showing tooltip stay; any other key enters keyboard mode, which hides GPUI hover styles and tooltips until the pointer next moves, as in a real window. `hold: true` presses space-separated single keys (`shift space`) and leaves them down, so pointer calls carry held modifiers and `type` is refused, until `release: true` lets them go (needs a host built from v0.13.0 or later)."
+        description = "Press a keystroke such as `enter` or `ctrl-s`. A key of only modifiers (`shift`, `ctrl-shift`) is a modifier change, as on a desktop, so hover and a showing tooltip stay; any other key enters keyboard mode, which hides GPUI hover styles and tooltips until the pointer next moves, as in a real window. `hold: true` presses space-separated single keys (`shift space`, at most one that is not a modifier) and leaves them down until `release: true` lets the same key names up; the reply's `held` lists what is still down. While keys are held, pointer calls carry the held modifiers, a full press folds them in (held `ctrl` plus `z` is ctrl-z) and naming a held key in it is InvalidArgument, and `type`, headless `drop` and session `pick_file` are refused. Holding or releasing needs a host built from v0.13.0 or later."
     )]
     async fn key(
         &self,
@@ -274,7 +274,7 @@ impl PilotServer {
     }
 
     #[tool(
-        description = "Press on one element or point, move to another in steps, and release there, with the left button unless `button` is `right` or `middle` (to pan, say; needs a host built from kit-0.7.1-p15 or later), optionally holding modifiers (`[\"shift\"]`) from before the press until after the release (needs kit-0.7.1-p12 or later). `hold: true` leaves the button down; a later drag without `from` moves on from the pointer to `to` (or stays) and releases unless `hold` is true again. While held, only screenshot, tree, wait, key, type without a target, clipboard, frames, dialog, pick_file (session mode: cancel only) and close (not its window mode) run; other input is InvalidArgument. To hold modifiers across calls, use `key` with `hold: true`. A continued drag's reply names where its step began (`start`). Holding or continuing needs a host built from v0.12.0 or later. An older host is refused with Unsupported."
+        description = "Press on one element or point, move to another in steps, and release there, with the left button unless `button` is `right` or `middle` (to pan, say; needs a host built from kit-0.7.1-p15 or later), optionally holding modifiers (`[\"shift\"]`) from before the press until after the release (needs kit-0.7.1-p12 or later). `hold: true` leaves the button down; a later drag without `from` moves on from the pointer to `to` (or stays) and releases unless `hold` is true again. While held, only screenshot, tree, wait, key, type without a target, clipboard, frames, dialog, pick_file (session mode: cancel only) and close (not its window mode) run; other input is InvalidArgument. `modifiers` with `hold`, or on a drag without `from`, is refused; to hold modifiers across calls, use `key` with `hold: true`. A continued drag's reply names where its step began (`start`). Holding or continuing needs a host built from v0.12.0 or later. An older host is refused with Unsupported."
     )]
     async fn drag(
         &self,
