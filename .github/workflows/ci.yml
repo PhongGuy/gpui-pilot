@@ -1,4 +1,4 @@
-# A backstop for master: the local gate (see CLAUDE.md) stays mandatory before every merge,
+# A backstop for master: the local gate, with session tests, stays mandatory before every merge,
 # and a green run here says nothing about session mode.
 #
 # Session tests (GPUI_PILOT_SESSION_TESTS=1) are deliberately absent: they need bwrap,
