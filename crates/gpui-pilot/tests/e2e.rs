@@ -1458,3 +1458,77 @@ async fn a_held_drag_is_refused_for_a_protocol_thirteen_host() {
     let requests = std::fs::read_to_string(scripts.path().join("requests")).unwrap();
     assert!(!requests.contains(r#""op":"drag"#), "{requests}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn held_shift_rides_a_held_drag_through_the_server() {
+    let pilot = Pilot::start(Some(&config())).await;
+    let mut launch = launch_args();
+    launch["args"] = json!(["--board"]);
+    pilot.ok("launch", launch).await;
+    let held = pilot
+        .ok("key", json!({"keys": "shift", "hold": true}))
+        .await;
+    assert_eq!(held["held"], json!(["shift"]), "{held}");
+    let tree = pilot.ok("tree", json!({})).await;
+    let handle = node_named(&tree, "handle-1-se")["bounds"].clone();
+    let (x, y) = (handle["x"].as_f64().unwrap(), handle["y"].as_f64().unwrap());
+    let first = pilot
+        .ok(
+            "drag",
+            json!({"from": id("handle-1-se"), "to": {"x": x + 30., "y": y + 15.}, "hold": true}),
+        )
+        .await;
+    assert!(first.get("start").is_none(), "{first}");
+    pilot.ok("screenshot", json!({})).await;
+    let refused = pilot.err("type", json!({"text": "x"})).await;
+    assert_eq!(refused["code"], json!("InvalidArgument"), "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("keys are held"),
+        "{refused}"
+    );
+    let step = pilot
+        .ok("drag", json!({"to": {"x": x + 40., "y": y + 20.}}))
+        .await;
+    assert_eq!(step["start"], first["to"], "{step}");
+    let released = pilot
+        .ok("key", json!({"keys": "shift", "release": true}))
+        .await;
+    assert!(released.get("held").is_none(), "{released}");
+    let both = pilot
+        .err(
+            "key",
+            json!({"keys": "shift", "hold": true, "release": true}),
+        )
+        .await;
+    assert_eq!(both["code"], json!("InvalidArgument"), "{both}");
+    pilot.ok("close", json!({})).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn held_keys_are_refused_for_a_protocol_fourteen_host() {
+    let scripts = tempfile::tempdir().unwrap();
+    let host = old_host(scripts.path(), 14);
+    let pilot = Pilot::start(Some(&format!(
+        "[headless]\nbinary = \"{}\"\n",
+        host.display()
+    )))
+    .await;
+    pilot.ok("launch", launch_args()).await;
+    for args in [
+        json!({"keys": "shift", "hold": true}),
+        json!({"keys": "shift", "release": true}),
+    ] {
+        let refused = pilot.err("key", args).await;
+        assert_eq!(refused["code"], json!("Unsupported"), "{refused}");
+        assert!(
+            refused["message"].as_str().unwrap().contains("v0.13.0"),
+            "{refused}"
+        );
+    }
+    pilot.ok("close", json!({})).await;
+    let requests = std::fs::read_to_string(scripts.path().join("requests")).unwrap();
+    assert!(!requests.contains(r#""phase""#), "{requests}");
+}

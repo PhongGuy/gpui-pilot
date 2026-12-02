@@ -13,10 +13,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use gpui_pilot_protocol::{
-    BackendFrame, ClientFrame, ErrorCode, LaunchParams, MAX_NOTCHES, MouseButton, NOTCH_MS_RANGE,
-    Node, Outcome, PROTOCOL_VERSION, PickAnswer, PilotError, REFRESH_RATES_HZ, Rect, Reply,
-    Request, Target, WaitUntil, WindowInfo, hover_wait_ms, read_line, read_line_lenient,
-    write_line,
+    BackendFrame, ClientFrame, ErrorCode, KeyPhase, LaunchParams, MAX_NOTCHES, MouseButton,
+    NOTCH_MS_RANGE, Node, Outcome, PROTOCOL_VERSION, PickAnswer, PilotError, REFRESH_RATES_HZ,
+    Rect, Reply, Request, Target, WaitUntil, WindowInfo, hover_wait_ms, read_line,
+    read_line_lenient, write_line,
 };
 
 use rustix::event::{PollFd, PollFlags, Timespec};
@@ -435,17 +435,22 @@ struct Agent {
     held: Option<Held>,
     /// Set when a restart released a hold, so the next idle `DragOn` says why; any `Drag` clears it.
     released_by_restart: bool,
+    /// Set when a restart let held keys up, so a later failed release says why; a hold clears it.
+    keys_released_by_restart: bool,
 }
 
-/// A held drag: its button, the element it started on, and where the pointer rests.
+/// A held drag: its button, the element it started on, where the pointer rests, and the
+/// element the last step ended on (the next step's `start`).
 #[derive(Clone)]
 struct Held {
     button: MouseButton,
     from: Node,
     at: (f32, f32),
+    last: Node,
 }
 
 const HELD: &str = "a button is held; release it with drag";
+const KEYS_HELD: &str = "keys are held; release them with key";
 
 impl Agent {
     /// Starts the session, spawns the app, fills the output with its window, waits for a
@@ -482,6 +487,7 @@ impl Agent {
             cpu_unreadable_logged: false,
             held: None,
             released_by_restart: false,
+            keys_released_by_restart: false,
         };
         agent.session.wait_window(pid, BRING_UP)?;
         agent.adopt(pid, None)?;
@@ -584,6 +590,14 @@ impl Agent {
             self.released_by_restart = true;
             if let Err(error) = self.session.release(held.button) {
                 eprintln!("gpui-pilot session-agent: releasing the held button: {error}");
+            }
+        }
+        // KWin keeps an EIS key down until it is let up, so the successor would start with it.
+        match self.session.release_held_keys() {
+            Ok(released) => self.keys_released_by_restart |= released,
+            Err(error) => {
+                self.keys_released_by_restart = true;
+                eprintln!("gpui-pilot session-agent: releasing the held keys: {error}");
             }
         }
         match self.adopt(successor, Some(deadline)) {
@@ -799,6 +813,12 @@ impl Agent {
         {
             return Err(invalid(HELD.into()));
         }
+        // Typed text and the portal's typed path or Escape would arrive with the held keys.
+        if !self.session.held_keys().is_empty()
+            && matches!(request, Request::Type { .. } | Request::PickFile { .. })
+        {
+            return Err(invalid(KEYS_HELD.into()));
+        }
         match request {
             Request::Click {
                 target,
@@ -888,11 +908,43 @@ impl Agent {
                     masked: false,
                 })
             }
-            Request::Key { keys, settle_ms } => {
-                self.session.keymap().sequence(&keys)?;
+            Request::Key {
+                keys,
+                settle_ms,
+                phase: Some(phase),
+            } => {
+                let held = match phase {
+                    KeyPhase::Down => {
+                        let held = self.session.hold_keys(&keys)?;
+                        self.keys_released_by_restart = false;
+                        held
+                    }
+                    KeyPhase::Up => match self.session.release_keys(&keys) {
+                        Err(SessionError::InvalidArgument(message))
+                            if self.keys_released_by_restart =>
+                        {
+                            return Err(invalid(format!(
+                                "{message} (the app restarted and the held keys were released)"
+                            )));
+                        }
+                        released => released?,
+                    },
+                    _ => return Err(invalid("unknown key phase".into())),
+                };
+                let settled = self.settle(ms(settle_ms));
+                Ok(Reply::Key { settled, held })
+            }
+            Request::Key {
+                keys,
+                settle_ms,
+                phase: None,
+            } => {
                 self.session.keys(&keys)?;
                 let settled = self.settle(ms(settle_ms));
-                Ok(Reply::Key { settled })
+                Ok(Reply::Key {
+                    settled,
+                    held: self.session.held_keys(),
+                })
             }
             Request::Drag {
                 from,
@@ -923,6 +975,7 @@ impl Agent {
                         button,
                         from: start.node.clone(),
                         at: end_at,
+                        last: end.node.clone(),
                     });
                 }
                 let settled = self.settle(ms(settle_ms));
@@ -931,6 +984,7 @@ impl Agent {
                     to: end.node,
                     held: hold,
                     settled,
+                    start: None,
                 })
             }
             Request::DragOn {
@@ -978,6 +1032,7 @@ impl Agent {
                 if hold {
                     self.held = Some(Held {
                         at: end.at,
+                        last: end.node.clone(),
                         ..held.clone()
                     });
                 }
@@ -987,6 +1042,7 @@ impl Agent {
                     to: end.node,
                     held: hold,
                     settled,
+                    start: Some(Box::new(held.last)),
                 })
             }
             // A data-device drag has no EIS or portal path into the private session yet.

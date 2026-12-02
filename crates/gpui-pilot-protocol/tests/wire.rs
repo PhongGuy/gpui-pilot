@@ -3,9 +3,10 @@ use std::time::{Duration, Instant};
 
 use gpui_pilot_protocol::{
     Answered, Appearance, BackendFrame, BuildInfo, ClientFrame, DEFAULT_REFRESH_HZ, DialogInfo,
-    DialogLevel, ErrorCode, FrameError, LaunchParams, Modifier, MouseButton, Node, Outcome,
-    PROTOCOL_VERSION, PickAnswer, PilotError, PromptInfo, PromptKind, REFRESH_RATES_HZ, Recorder,
-    Rect, Reply, Request, Segment, Target, WaitUntil, Wheel, WindowInfo, read_line, write_line,
+    DialogLevel, ErrorCode, FrameError, KEY_HOLD_VERSION, KeyPhase, LaunchParams, Modifier,
+    MouseButton, Node, Outcome, PROTOCOL_VERSION, PickAnswer, PilotError, PromptInfo, PromptKind,
+    REFRESH_RATES_HZ, Recorder, Rect, Reply, Request, Segment, Target, WaitUntil, Wheel,
+    WindowInfo, read_line, write_line,
 };
 use serde_json::{Value, json};
 
@@ -53,6 +54,7 @@ fn a_click_request_has_its_documented_shape() {
     round_trip(Request::Key {
         keys: "ctrl-s escape".into(),
         settle_ms: 2000,
+        phase: None,
     });
     round_trip(Request::PickFile {
         answer: PickAnswer::Cancel,
@@ -901,7 +903,7 @@ fn version_thirteen_carries_the_appearance_and_a_failing_pick() {
 
 #[test]
 fn version_fourteen_holds_a_drag_across_calls() {
-    assert_eq!(PROTOCOL_VERSION, 14);
+    const { assert!(PROTOCOL_VERSION >= 14) };
     assert_eq!(gpui_pilot_protocol::HOLD_VERSION, 14);
     let at = |x| Target::Point { x, y: 2.0 };
     let drag = |hold| Request::Drag {
@@ -953,6 +955,7 @@ fn version_fourteen_holds_a_drag_across_calls() {
         to: node.clone(),
         held,
         settled: true,
+        start: None,
     };
     let released = serde_json::to_value(reply(false)).unwrap();
     assert!(released.get("held").is_none(), "{released}");
@@ -963,4 +966,70 @@ fn version_fourteen_holds_a_drag_across_calls() {
     let held = serde_json::to_value(reply(true)).unwrap();
     assert_eq!(held["held"], json!(true));
     assert_eq!(serde_json::from_value::<Reply>(held).unwrap(), reply(true));
+}
+
+#[test]
+fn version_fifteen_holds_keys_and_names_a_step_start() {
+    const { assert!(PROTOCOL_VERSION >= 15 && KEY_HOLD_VERSION == 15) };
+    let full = Request::Key {
+        keys: "ctrl-z".into(),
+        settle_ms: 0,
+        phase: None,
+    };
+    let value = serde_json::to_value(&full).unwrap();
+    assert!(value.get("phase").is_none(), "{value}");
+    round_trip(full);
+    for phase in [KeyPhase::Down, KeyPhase::Up] {
+        round_trip(Request::Key {
+            keys: "shift space".into(),
+            settle_ms: 0,
+            phase: Some(phase),
+        });
+    }
+    let down = Request::Key {
+        keys: "space".into(),
+        settle_ms: 0,
+        phase: Some(KeyPhase::Down),
+    };
+    assert_eq!(serde_json::to_value(&down).unwrap()["phase"], json!("down"));
+
+    let none = serde_json::to_value(Reply::Key {
+        settled: true,
+        held: Vec::new(),
+    })
+    .unwrap();
+    assert!(none.get("held").is_none(), "{none}");
+    // `none` has no `held` key at all, which is what a protocol 14 host sends.
+    assert_eq!(
+        serde_json::from_value::<Reply>(none).unwrap(),
+        Reply::Key {
+            settled: true,
+            held: Vec::new()
+        }
+    );
+    let held = Reply::Key {
+        settled: true,
+        held: vec!["shift".into(), "space".into()],
+    };
+    assert_eq!(
+        serde_json::from_value::<Reply>(serde_json::to_value(&held).unwrap()).unwrap(),
+        held
+    );
+
+    let node = Node::new(Vec::new(), Rect::new(0.0, 0.0, 1.0, 1.0), true, 0);
+    let drag = |start| Reply::Drag {
+        from: node.clone(),
+        to: node.clone(),
+        held: false,
+        settled: true,
+        start,
+    };
+    let plain = serde_json::to_value(drag(None)).unwrap();
+    assert!(plain.to_string().find("\"start\"").is_none(), "{plain}");
+    assert_eq!(serde_json::from_value::<Reply>(plain).unwrap(), drag(None));
+    let step = drag(Some(Box::new(node.clone())));
+    assert_eq!(
+        serde_json::from_value::<Reply>(serde_json::to_value(&step).unwrap()).unwrap(),
+        step
+    );
 }

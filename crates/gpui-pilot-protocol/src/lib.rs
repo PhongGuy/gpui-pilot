@@ -15,7 +15,7 @@ pub mod stats;
 pub use stats::{BuildInfo, FrameReport, Recorder, Spread};
 
 /// The protocol revision both ends must agree on in `hello`.
-pub const PROTOCOL_VERSION: u32 = 14;
+pub const PROTOCOL_VERSION: u32 = 15;
 /// The first protocol whose hosts accept `a11y` on `frames_start`.
 pub const A11Y_FRAMES_VERSION: u32 = 12;
 
@@ -44,6 +44,10 @@ pub const PICK_FAIL_VERSION: u32 = 13;
 
 /// The first protocol whose hosts hold a drag's button across calls (`hold`, `DragOn`).
 pub const HOLD_VERSION: u32 = 14;
+
+/// The first protocol whose hosts hold keys across calls (`Key.phase`); `HOLD_VERSION` is the
+/// drag button.
+pub const KEY_HOLD_VERSION: u32 = 15;
 
 /// What a client logs, and the server reports, in place of text typed with redaction.
 pub fn redacted(text: &str) -> String {
@@ -163,6 +167,17 @@ pub enum Modifier {
     Alt,
     Shift,
     Super,
+}
+
+/// Which half of a key press a held `key` call sends (protocol 15).
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyPhase {
+    /// Press the keys and leave them down.
+    Down,
+    /// Release keys held by an earlier `Down`.
+    Up,
 }
 
 #[non_exhaustive]
@@ -454,6 +469,10 @@ pub enum Request {
     Key {
         keys: String,
         settle_ms: u64,
+        /// Press the keys and leave them down, or release held ones (protocol 15); absent is a
+        /// full press and release.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        phase: Option<KeyPhase>,
     },
     Scroll {
         target: Target,
@@ -664,6 +683,9 @@ pub enum Reply {
     },
     Key {
         settled: bool,
+        /// Every key still held after the call (protocol 15); older hosts omit it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        held: Vec<String>,
     },
     Scroll {
         settled: bool,
@@ -680,6 +702,9 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "is_false")]
         held: bool,
         settled: bool,
+        /// Where a continued drag's step began, the pointer at the call (protocol 15).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<Box<Node>>,
     },
     /// `dropped` is false when the drag left the window instead of dropping.
     Drop {

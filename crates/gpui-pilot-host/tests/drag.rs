@@ -16,7 +16,12 @@ async fn drag(h: &mut Harness, from: Point<Pixels>, to: Point<Pixels>) {
             .into_iter()
             .map(|at| vec![drag_move(at, MouseButton::Left, Default::default())]),
     );
-    batches.push(drag_release(to, MouseButton::Left, Default::default()));
+    batches.push(drag_release(
+        to,
+        MouseButton::Left,
+        Default::default(),
+        Default::default(),
+    ));
     for events in batches {
         h.cx.update_window(h.window.into(), |_, window, cx| {
             dispatch_events(window, cx, events)

@@ -1424,9 +1424,11 @@ fn inner_held_drag() {
     session
         .hold(demo.pid(), from, to, 5, MouseButton::Left)
         .unwrap();
-    demo.wait_state("clicks=0 name=\"\" resized=0 cancelled=0 moved=left");
+    demo.wait_state("clicks=0 name=\"\" resized=0 cancelled=0 moved=left move_mods=");
     session.keys("escape").unwrap();
-    demo.wait_state("clicks=0 name=\"\" resized=0 cancelled=1 moved=left");
+    demo.wait_state(
+        "clicks=0 name=\"\" resized=0 cancelled=1 moved=left keys=escape-down,escape-up move_mods=",
+    );
     session
         .drag_on(
             demo.pid(),
@@ -1456,6 +1458,8 @@ fn inner_held_drag() {
             true,
         )
         .unwrap();
-    demo.wait_state("clicks=0 name=\"\" resized=1 cancelled=1 moved=left");
+    demo.wait_state(
+        "clicks=0 name=\"\" resized=1 cancelled=1 moved=left keys=escape-down,escape-up move_mods=",
+    );
     println!("held ok");
 }
