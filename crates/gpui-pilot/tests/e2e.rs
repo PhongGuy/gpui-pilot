@@ -1382,3 +1382,79 @@ async fn a_light_launch_and_a_failing_pick_reach_pilot_demo_and_a_protocol_twelv
     );
     assert!(!requests.contains(r#""op":"pick_file""#), "{requests}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_drag_waits_for_escape_and_a_later_release() {
+    let pilot = Pilot::start(Some(&config())).await;
+    let mut launch = launch_args();
+    launch["args"] = json!(["--board"]);
+    pilot.ok("launch", launch).await;
+    let tree = pilot.ok("tree", json!({})).await;
+    let board = node_named(&tree, "board")["bounds"].clone();
+    let before = node_named(&tree, "shape-1")["bounds"].clone();
+    let handle = node_named(&tree, "handle-1-se")["bounds"].clone();
+
+    // Hold the corner a little inside the board, so the later release lands on it too.
+    let (x, y) = (
+        handle["x"].as_f64().unwrap() + 40.,
+        handle["y"].as_f64().unwrap() + 20.,
+    );
+    let (bx, by) = (board["x"].as_f64().unwrap(), board["y"].as_f64().unwrap());
+    assert!(
+        x < bx + board["w"].as_f64().unwrap() && y < by + board["h"].as_f64().unwrap(),
+        "{board}"
+    );
+    let held = pilot
+        .ok(
+            "drag",
+            json!({"from": id("handle-1-se"), "to": {"x": x, "y": y}, "hold": true}),
+        )
+        .await;
+    assert_eq!(held["held"], json!(true), "{held}");
+    let refused = pilot
+        .err("click", json!({"target": {"x": 10, "y": 10}}))
+        .await;
+    assert_eq!(refused["code"], json!("InvalidArgument"), "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("a button is held"),
+        "{refused}"
+    );
+
+    // Escape cancels the resize in flight, so the release commits nothing.
+    pilot.ok("key", json!({"keys": "escape"})).await;
+    let released = pilot.ok("drag", json!({})).await;
+    assert!(
+        released.get("held").is_none() || released["held"] == json!(false),
+        "{released}"
+    );
+    let tree = pilot.ok("tree", json!({})).await;
+    assert_eq!(node_named(&tree, "shape-1")["bounds"], before);
+    let idle = pilot.err("drag", json!({})).await;
+    assert_eq!(idle["code"], json!("InvalidArgument"), "{idle}");
+    pilot.ok("close", json!({})).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_drag_is_refused_for_a_protocol_thirteen_host() {
+    let scripts = tempfile::tempdir().unwrap();
+    let host = old_host(scripts.path(), 13);
+    let pilot = Pilot::start(Some(&format!(
+        "[headless]\nbinary = \"{}\"\n",
+        host.display()
+    )))
+    .await;
+    pilot.ok("launch", launch_args()).await;
+    for args in [
+        json!({"from": id("a"), "to": id("b"), "hold": true}),
+        json!({"to": id("b")}),
+    ] {
+        let refused = pilot.err("drag", args).await;
+        assert_eq!(refused["code"], json!("Unsupported"), "{refused}");
+    }
+    pilot.ok("close", json!({})).await;
+    let requests = std::fs::read_to_string(scripts.path().join("requests")).unwrap();
+    assert!(!requests.contains(r#""op":"drag"#), "{requests}");
+}

@@ -267,6 +267,7 @@ fn drag(from: Target, to: Target, timeout_ms: u64) -> Request {
         steps: 10,
         button: MouseButton::Left,
         modifiers: Vec::new(),
+        hold: false,
         timeout_ms,
         settle_ms: 2000,
     }
@@ -283,6 +284,7 @@ fn a_right_drag_holds_the_right_button_and_drops_nothing() {
             steps: 10,
             button: MouseButton::Right,
             modifiers: Vec::new(),
+            hold: false,
             timeout_ms: 2000,
             settle_ms: 2000,
         };
@@ -307,11 +309,18 @@ fn drag_moves_the_chip_onto_the_dropzone_and_names_both_ends() {
             .await;
         (outcome, h.demo.read_with(&h.cx, |d, _| d.dropped))
     });
-    let Outcome::Ok(Reply::Drag { from, to, settled }) = outcome else {
+    let Outcome::Ok(Reply::Drag {
+        from,
+        to,
+        held,
+        settled,
+    }) = outcome
+    else {
         panic!("unexpected: {outcome:?}");
     };
     assert!(ends_with(&from.path, "chip"), "{from:?}");
     assert!(ends_with(&to.path, "dropzone"), "{to:?}");
+    assert!(!held, "a plain drag releases at `to`");
     assert!(settled);
     assert_eq!(dropped, 1);
 }
@@ -441,6 +450,7 @@ fn a_modifier_drag_holds_them_from_the_press_to_the_drop() {
             steps: 10,
             button: MouseButton::Left,
             modifiers: vec![Modifier::Shift],
+            hold: false,
             timeout_ms: 2000,
             settle_ms: 2000,
         };

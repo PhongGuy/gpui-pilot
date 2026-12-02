@@ -15,7 +15,7 @@ pub mod stats;
 pub use stats::{BuildInfo, FrameReport, Recorder, Spread};
 
 /// The protocol revision both ends must agree on in `hello`.
-pub const PROTOCOL_VERSION: u32 = 13;
+pub const PROTOCOL_VERSION: u32 = 14;
 /// The first protocol whose hosts accept `a11y` on `frames_start`.
 pub const A11Y_FRAMES_VERSION: u32 = 12;
 
@@ -41,6 +41,9 @@ pub const APPEARANCE_VERSION: u32 = 13;
 
 /// The first protocol whose hosts accept `PickAnswer::Fail`.
 pub const PICK_FAIL_VERSION: u32 = 13;
+
+/// The first protocol whose hosts hold a drag's button across calls (`hold`, `DragOn`).
+pub const HOLD_VERSION: u32 = 14;
 
 /// What a client logs, and the server reports, in place of text typed with redaction.
 pub fn redacted(text: &str) -> String {
@@ -484,6 +487,22 @@ pub enum Request {
         /// Modifier keys held from before the press until after the release.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         modifiers: Vec<Modifier>,
+        /// Leave the button down at `to` for a later `DragOn` (protocol 14).
+        #[serde(default, skip_serializing_if = "is_false")]
+        hold: bool,
+        timeout_ms: u64,
+        settle_ms: u64,
+    },
+    /// Continue a held drag from the pointer to `to` (or stay put), then release unless `hold`
+    /// (protocol 14). `button`, when given, must match the held one.
+    DragOn {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<Target>,
+        steps: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        button: Option<MouseButton>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        hold: bool,
         timeout_ms: u64,
         settle_ms: u64,
     },
@@ -657,6 +676,9 @@ pub enum Reply {
     Drag {
         from: Node,
         to: Node,
+        /// The button is still down at `to` (protocol 14).
+        #[serde(default, skip_serializing_if = "is_false")]
+        held: bool,
         settled: bool,
     },
     /// `dropped` is false when the drag left the window instead of dropping.

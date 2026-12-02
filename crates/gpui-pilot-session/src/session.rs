@@ -614,6 +614,67 @@ impl Session {
         })
     }
 
+    /// Moves to `from`, presses `button` and moves through `steps` points to `to`, 16 ms apart,
+    /// leaving the button down. A failed move releases before returning the error.
+    pub fn hold(
+        &mut self,
+        pid: u32,
+        from: (f32, f32),
+        to: (f32, f32),
+        steps: u32,
+        button: MouseButton,
+    ) -> Result<(), SessionError> {
+        let code = evdev_button(button)?;
+        self.point(pid, from)?;
+        std::thread::sleep(DRAG_STEP);
+        self.eis.press(code)?;
+        self.move_holding(pid, from, to, steps, code, false)
+    }
+
+    /// With `button` already held at `from`, moves through `steps` points to `to` and, with
+    /// `release`, lets it go there. A failed move releases before returning the error.
+    pub fn drag_on(
+        &mut self,
+        pid: u32,
+        from: (f32, f32),
+        to: (f32, f32),
+        steps: u32,
+        button: MouseButton,
+        release: bool,
+    ) -> Result<(), SessionError> {
+        let code = evdev_button(button)?;
+        self.move_holding(pid, from, to, steps, code, release)
+    }
+
+    /// Releases `button` without moving (restart adoption).
+    pub fn release(&mut self, button: MouseButton) -> Result<(), SessionError> {
+        let code = evdev_button(button)?;
+        self.eis.release(code)
+    }
+
+    /// The held part of a drag: moves with button `code` down and releases it at the end when
+    /// asked, or on a failed move, so an error never leaves the button held.
+    fn move_holding(
+        &mut self,
+        pid: u32,
+        from: (f32, f32),
+        to: (f32, f32),
+        steps: u32,
+        code: u32,
+        release: bool,
+    ) -> Result<(), SessionError> {
+        let moved = drag_points(from, to, steps).into_iter().try_for_each(|at| {
+            std::thread::sleep(DRAG_STEP);
+            self.point(pid, at)
+        });
+        if moved.is_err() || release {
+            std::thread::sleep(DRAG_STEP);
+            let released = self.eis.release(code);
+            return moved.and(released);
+        }
+        moved
+    }
+
     /// Moves the pointer to `at` in `pid`'s window content.
     pub fn hover(&mut self, pid: u32, at: (f32, f32)) -> Result<(), SessionError> {
         self.point(pid, at)

@@ -15,9 +15,14 @@ pub(crate) fn summary(tool: &str, value: &Value) -> String {
         "click" => targeted("clicked", &value["clicked"], &value["hit"]),
         "hover" => targeted("hovered", &value["hovered"], &value["hit"]),
         "drag" => format!(
-            "dragged {} to {}",
+            "dragged {} to {}{}",
             describe(&value["from"]),
-            describe(&value["to"])
+            describe(&value["to"]),
+            if value["held"] == Value::Bool(true) {
+                ", button held"
+            } else {
+                ""
+            }
         ),
         "drop" => {
             let verb = if value["dropped"] == Value::Bool(false) {
@@ -698,6 +703,16 @@ mod tests {
         assert_eq!(
             error_line(&missing),
             r#"ElementNotFound: no element; nearest: ["0:json.yml"]"#
+        );
+    }
+
+    #[test]
+    fn a_held_drag_says_the_button_is_down() {
+        let held = json!({"from": node("chip", Some("Button"), Some("Chip")),
+            "to": node("dropzone", Some("Button"), Some("Drop here")), "held": true, "settled": true});
+        assert_eq!(
+            summary("drag", &held),
+            r#"drag: dragged ["chip"] Button "Chip" to ["dropzone"] Button "Drop here", button held; settled"#
         );
     }
 

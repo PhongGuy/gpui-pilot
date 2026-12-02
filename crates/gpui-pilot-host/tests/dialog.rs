@@ -193,6 +193,7 @@ fn a_drag_is_occluded_while_a_dialog_waits_and_drops_nothing() {
             steps: 10,
             button: gpui_pilot_protocol::MouseButton::Left,
             modifiers: Vec::new(),
+            hold: false,
             timeout_ms: 0,
             settle_ms: 0,
         };

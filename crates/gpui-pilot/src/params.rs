@@ -477,16 +477,24 @@ pub(crate) struct HoverArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DragArgs {
-    /// The element or point to press on.
-    pub from: TargetArg,
-    /// The element or point to release on.
-    pub to: TargetArg,
+    /// The element or point to press on; left out, the drag continues a held one from the
+    /// pointer.
+    #[serde(default)]
+    pub from: Option<TargetArg>,
+    /// The element or point to release on; required with `from`, and without it a continued
+    /// drag stays where the pointer is.
+    #[serde(default)]
+    pub to: Option<TargetArg>,
+    /// Leave the button down at the end, for a later drag without `from` to continue.
+    #[serde(default)]
+    pub hold: bool,
     /// How many pointer moves the drag takes, 1 to 100.
     #[serde(default = "drag_steps")]
     pub steps: u32,
-    /// Which mouse button to hold, `left` unless set (`right` or `middle` to pan, say).
+    /// Which mouse button to hold, `left` unless set (`right` or `middle` to pan, say); on a
+    /// continued drag it must match the held button.
     #[serde(default)]
-    pub button: Button,
+    pub button: Option<Button>,
     /// Modifier keys held during the drag: `ctrl`, `alt`, `shift`, `super` (or `cmd`).
     #[serde(default)]
     pub modifiers: Vec<ModifierArg>,
@@ -746,20 +754,38 @@ impl HoverArgs {
 }
 
 impl DragArgs {
-    /// `steps` outside 1 to 100 is `InvalidArgument`.
+    /// With `from` a fresh drag, without it a continuation of a held one (`DragOn`).
+    /// `steps` outside 1 to 100, `from` without `to`, or modifiers on a held or continued drag
+    /// is `InvalidArgument`.
     pub fn request(self) -> Result<Request, ToolError> {
+        let invalid = |message: &str| Err(ToolError::new(ErrorCode::InvalidArgument, message));
         if !(1..=100).contains(&self.steps) {
-            return Err(ToolError::new(
-                ErrorCode::InvalidArgument,
-                "`steps` is between 1 and 100",
-            ));
+            return invalid("`steps` is between 1 and 100");
         }
+        // Modifiers are pressed and released within one call, so they cannot span a hold.
+        if !self.modifiers.is_empty() && (self.hold || self.from.is_none()) {
+            return invalid("modifiers cannot be held across calls");
+        }
+        let Some(from) = self.from else {
+            return Ok(Request::DragOn {
+                to: self.to.map(Target::from),
+                steps: self.steps,
+                button: self.button.map(MouseButton::from),
+                hold: self.hold,
+                timeout_ms: self.timeout_ms,
+                settle_ms: self.settle_ms,
+            });
+        };
+        let Some(to) = self.to else {
+            return invalid("`to` is required when `from` is given");
+        };
         Ok(Request::Drag {
-            from: self.from.into(),
-            to: self.to.into(),
+            from: from.into(),
+            to: to.into(),
             steps: self.steps,
-            button: self.button.into(),
+            button: self.button.unwrap_or_default().into(),
             modifiers: self.modifiers.into_iter().map(Modifier::from).collect(),
+            hold: self.hold,
             timeout_ms: self.timeout_ms,
             settle_ms: self.settle_ms,
         })
@@ -1026,6 +1052,50 @@ mod tests {
             MouseButton::Middle
         );
         assert!(button(json!({"button": "back"})).is_err());
+    }
+
+    #[test]
+    fn drag_hold_and_continuation_shapes() {
+        let drag: DragArgs =
+            args(json!({"from": {"id": ["a"]}, "to": {"id": ["b"]}, "hold": true})).unwrap();
+        let Request::Drag { hold, button, .. } = drag.request().unwrap() else {
+            panic!()
+        };
+        assert!(hold);
+        assert_eq!(button, MouseButton::Left);
+
+        let on: DragArgs = args(json!({"to": {"x": 5, "y": 6}})).unwrap();
+        let Request::DragOn {
+            to,
+            button,
+            hold,
+            steps,
+            ..
+        } = on.request().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(to, Some(Target::Point { x: 5.0, y: 6.0 }));
+        assert_eq!((button, hold, steps), (None, false, 10));
+
+        let stay: DragArgs = args(json!({"hold": true, "button": "right"})).unwrap();
+        let Request::DragOn {
+            to, button, hold, ..
+        } = stay.request().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((to, button, hold), (None, Some(MouseButton::Right), true));
+
+        for bad in [
+            json!({"from": {"id": ["a"]}}),
+            json!({"from": {"id": ["a"]}, "to": {"id": ["b"]}, "hold": true, "modifiers": ["shift"]}),
+            json!({"to": {"id": ["b"]}, "modifiers": ["shift"]}),
+        ] {
+            let drag: DragArgs = args(bad.clone()).unwrap();
+            let error = drag.request().unwrap_err();
+            assert_eq!(error.code(), ErrorCode::InvalidArgument, "{bad}");
+        }
     }
 
     #[test]
