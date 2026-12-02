@@ -630,3 +630,36 @@ fn each_continued_step_names_where_it_started() {
     assert_eq!(start_two, Some(Box::new(to(&second).0)));
     assert_eq!(plain, None);
 }
+
+#[test]
+fn shift_held_across_a_click_arrives_with_it_and_stays() {
+    let (line_after, mods) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_board(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        held_of(
+            &pilot
+                .handle(key("shift", Some(KeyPhase::Down)), &mut h.cx)
+                .await,
+        );
+        let empty = board_at(&mut h, 500., 250.);
+        let click = Request::Click {
+            target: pt(empty),
+            button: MouseButton::Left,
+            count: 1,
+            modifiers: Vec::new(),
+            timeout_ms: 1000,
+            settle_ms: 500,
+        };
+        assert!(matches!(
+            pilot.handle(click, &mut h.cx).await,
+            Outcome::Ok(_)
+        ));
+        let mods = h.window.update(&mut h.cx, |_, w, _| w.modifiers()).unwrap();
+        (line(&h), mods)
+    });
+    assert!(line_after.contains(" down=shift up=shift"), "{line_after}");
+    assert!(
+        mods.shift,
+        "the window still sees Shift after the click: {mods:?}"
+    );
+}
