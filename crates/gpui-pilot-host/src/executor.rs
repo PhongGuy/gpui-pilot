@@ -110,13 +110,17 @@ impl Pilot {
                     }
                     | Request::Drag { .. }
                     | Request::CloseWindow { .. }
+                    | Request::Compose { .. }
             )
         {
             return Err(PilotError::new(ErrorCode::InvalidArgument, HELD));
         }
         // Typed text and a file drop would arrive with the held keys' modifiers.
         if !self.keys_held.borrow().is_empty()
-            && matches!(request, Request::Type { .. } | Request::Drop { .. })
+            && matches!(
+                request,
+                Request::Type { .. } | Request::Drop { .. } | Request::Compose { .. }
+            )
         {
             return Err(PilotError::new(ErrorCode::InvalidArgument, KEYS_HELD));
         }
@@ -139,6 +143,7 @@ impl Pilot {
                 | Request::Hover { .. }
                 | Request::Drag { .. }
                 | Request::Drop { .. }
+                | Request::Compose { .. }
         ) && let Some(dialog) = window.pending_dialog()
         {
             return Err(PilotError::new(
@@ -642,6 +647,7 @@ impl Pilot {
                 timeout_ms,
                 settle_ms,
             } => {
+                check_compose_arguments(text.as_deref(), end, target.as_ref())?;
                 // An end needs something to end: refuse it by host state before any input.
                 let idle = self.composing.borrow().is_none();
                 if idle && text.is_none() && end.is_some() {
@@ -1125,6 +1131,30 @@ impl Pilot {
 }
 
 /// The modifiers among `held` keys.
+/// Refuses a `compose` whose arguments cannot describe one input-method step: a preedit or
+/// commit needs non-empty text, cancel and deactivate take none, and `target` focuses only
+/// for text, since its click would end the composition an end without text acts on.
+fn check_compose_arguments(
+    text: Option<&str>,
+    end: Option<ComposeEnd>,
+    target: Option<&Target>,
+) -> Handled<()> {
+    let refuse = |message: &str| Err(PilotError::new(ErrorCode::InvalidArgument, message));
+    if text.is_none() && end.is_none() {
+        return refuse("compose needs text, end, or both");
+    }
+    if text == Some("") {
+        return refuse("compose text must not be empty; use end cancel to clear a preedit");
+    }
+    if text.is_some() && matches!(end, Some(ComposeEnd::Cancel | ComposeEnd::Deactivate)) {
+        return refuse("text goes only with a preedit or a commit, not with cancel or deactivate");
+    }
+    if target.is_some() && text.is_none() {
+        return refuse("target goes only with text: its click would end the composition");
+    }
+    Ok(())
+}
+
 fn modifiers_of(held: &[Keystroke]) -> Modifiers {
     held.iter()
         .filter_map(modifier_only)

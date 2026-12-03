@@ -8,7 +8,7 @@ use std::time::Duration;
 use common::{Harness, first_frame, with_demo};
 use gpui_pilot_host::{INACTIVE_IDLE_MS, Pilot, settle, ticks_for};
 use gpui_pilot_protocol::{
-    ComposeEnd, ErrorCode, MouseButton, Outcome, Reply, Request, Segment, Target,
+    ComposeEnd, ErrorCode, KeyPhase, MouseButton, Outcome, Reply, Request, Segment, Target,
 };
 
 async fn open_compose(h: &mut Harness) {
@@ -424,5 +424,165 @@ fn a_masked_inputs_preedit_is_not_read_back() {
     assert_eq!(
         after, "pw",
         "the stored preedit is committed, never the mask"
+    );
+}
+
+fn refusal(outcome: &Outcome) -> (ErrorCode, String) {
+    match outcome {
+        Outcome::Err(error) => (error.code, error.message.clone()),
+        other => panic!("expected an error: {other:?}"),
+    }
+}
+
+#[test]
+fn compose_refuses_bad_arguments_and_an_idle_end_before_any_input() {
+    let (nothing, codes, line) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_compose(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let nothing = refusal(
+            &pilot
+                .handle(compose(Some("ni"), None, None), &mut h.cx)
+                .await,
+        );
+        assert!(matches!(
+            pilot.handle(click(id("compose")), &mut h.cx).await,
+            Outcome::Ok(_)
+        ));
+        let mut codes = Vec::new();
+        for request in [
+            compose(None, None, None),
+            compose(Some(""), None, None),
+            compose(Some(""), Some(ComposeEnd::Commit), None),
+            compose(Some("x"), Some(ComposeEnd::Cancel), None),
+            compose(Some("x"), Some(ComposeEnd::Deactivate), None),
+            compose(None, Some(ComposeEnd::Cancel), Some(id("compose"))),
+            compose(None, Some(ComposeEnd::Commit), None),
+            compose(None, Some(ComposeEnd::Cancel), None),
+            compose(None, Some(ComposeEnd::Deactivate), None),
+        ] {
+            codes.push(refusal(&pilot.handle(request, &mut h.cx).await));
+        }
+        (nothing, codes, probe(&h))
+    });
+    assert_eq!(nothing.0, ErrorCode::InvalidArgument);
+    assert!(
+        nothing
+            .1
+            .contains("nothing focused takes text; click an input first"),
+        "{}",
+        nothing.1
+    );
+    assert_eq!(codes.len(), 9);
+    assert!(
+        codes
+            .iter()
+            .all(|(code, _)| *code == ErrorCode::InvalidArgument),
+        "{codes:?}"
+    );
+    assert!(
+        codes[6..]
+            .iter()
+            .all(|(_, m)| m.contains("nothing is composing")),
+        "{codes:?}"
+    );
+    assert_eq!(
+        line,
+        r#"compose text="" marked=false keys=0 seen=active press=none"#
+    );
+}
+
+#[test]
+fn compose_is_refused_while_keys_are_held_or_a_dialog_is_open() {
+    let (keys, dialog) = with_demo(640., 400., 1.0, |mut h| async move {
+        first_frame(&h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        assert!(matches!(
+            pilot.handle(click(id("name")), &mut h.cx).await,
+            Outcome::Ok(_)
+        ));
+        let hold = |phase| Request::Key {
+            keys: "shift".into(),
+            settle_ms: 200,
+            phase: Some(phase),
+        };
+        assert!(matches!(
+            pilot.handle(hold(KeyPhase::Down), &mut h.cx).await,
+            Outcome::Ok(_)
+        ));
+        let keys = refusal(
+            &pilot
+                .handle(compose(Some("x"), None, None), &mut h.cx)
+                .await,
+        );
+        assert!(matches!(
+            pilot.handle(hold(KeyPhase::Up), &mut h.cx).await,
+            Outcome::Ok(_)
+        ));
+        common::click_id(&mut h, "ask").await;
+        let dialog = refusal(
+            &pilot
+                .handle(compose(Some("x"), None, None), &mut h.cx)
+                .await,
+        );
+        (keys, dialog)
+    });
+    assert_eq!(keys.0, ErrorCode::InvalidArgument);
+    assert!(
+        keys.1.contains("keys are held; release them with key"),
+        "{}",
+        keys.1
+    );
+    assert_eq!(dialog.0, ErrorCode::Occluded, "{}", dialog.1);
+}
+
+#[test]
+fn compose_is_refused_while_a_drag_holds_the_button() {
+    let refused = with_demo(640., 400., 1.0, |mut h| async move {
+        h.demo.update(&mut h.cx, |demo, cx| {
+            demo.configure(&["--board".to_string()]);
+            cx.notify();
+        });
+        first_frame(&h).await;
+        settled(&h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let drag = Request::Drag {
+            from: id("handle-1-se"),
+            to: Target::Point { x: 300., y: 300. },
+            steps: 2,
+            button: MouseButton::Left,
+            modifiers: Vec::new(),
+            hold: true,
+            timeout_ms: 1000,
+            settle_ms: 200,
+        };
+        let held = pilot.handle(drag, &mut h.cx).await;
+        assert!(
+            matches!(held, Outcome::Ok(Reply::Drag { held: true, .. })),
+            "{held:?}"
+        );
+        let refused = refusal(
+            &pilot
+                .handle(compose(Some("x"), None, None), &mut h.cx)
+                .await,
+        );
+        let release = Request::DragOn {
+            to: None,
+            steps: 1,
+            button: None,
+            hold: false,
+            timeout_ms: 1000,
+            settle_ms: 200,
+        };
+        assert!(matches!(
+            pilot.handle(release, &mut h.cx).await,
+            Outcome::Ok(_)
+        ));
+        refused
+    });
+    assert_eq!(refused.0, ErrorCode::InvalidArgument);
+    assert!(
+        refused.1.contains("a button is held; release it with drag"),
+        "{}",
+        refused.1
     );
 }
