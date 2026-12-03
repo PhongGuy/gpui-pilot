@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use common::{Harness, first_frame, with_demo};
 use gpui_pilot_host::{INACTIVE_IDLE_MS, Pilot, settle, ticks_for};
-use gpui_pilot_protocol::{MouseButton, Outcome, Request, Segment, Target};
+use gpui_pilot_protocol::{
+    ComposeEnd, ErrorCode, MouseButton, Outcome, Reply, Request, Segment, Target,
+};
 
 async fn open_compose(h: &mut Harness) {
     h.demo.update(&mut h.cx, |demo, cx| {
@@ -191,5 +193,236 @@ fn an_app_change_made_while_inactive_is_in_the_settled_frame() {
     assert_eq!(
         settled_hash, later,
         "settle returned before the throttled frame drew"
+    );
+}
+
+fn compose(text: Option<&str>, end: Option<ComposeEnd>, target: Option<Target>) -> Request {
+    Request::Compose {
+        text: text.map(str::to_owned),
+        end,
+        target,
+        timeout_ms: 1000,
+        settle_ms: 500,
+    }
+}
+
+/// `(composing, marked, masked, active)` of a compose reply.
+fn composed(outcome: &Outcome) -> (bool, Option<String>, bool, bool) {
+    match outcome {
+        Outcome::Ok(Reply::Compose {
+            composing,
+            marked,
+            masked,
+            active,
+            ..
+        }) => (*composing, marked.clone(), *masked, *active),
+        other => panic!("expected a compose reply: {other:?}"),
+    }
+}
+
+fn typing(text: &str, target: Option<Target>) -> Request {
+    Request::Type {
+        text: text.into(),
+        target,
+        timeout_ms: 1000,
+        settle_ms: 500,
+    }
+}
+
+#[test]
+fn a_cancelled_preedit_leaves_the_text_and_sends_no_key() {
+    let (open, cancelled, again, line) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_compose(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let typed = pilot
+            .handle(typing("ab", Some(id("compose"))), &mut h.cx)
+            .await;
+        assert!(matches!(typed, Outcome::Ok(_)), "{typed:?}");
+        let open = composed(
+            &pilot
+                .handle(compose(Some("ni"), None, None), &mut h.cx)
+                .await,
+        );
+        let cancel = compose(None, Some(ComposeEnd::Cancel), None);
+        let cancelled = composed(&pilot.handle(cancel.clone(), &mut h.cx).await);
+        // Still focused: a new preedit needs no click.
+        let again = composed(
+            &pilot
+                .handle(compose(Some("x"), None, None), &mut h.cx)
+                .await,
+        );
+        composed(&pilot.handle(cancel, &mut h.cx).await);
+        (open, cancelled, again, probe(&h))
+    });
+    assert_eq!(open, (true, Some("ni".into()), false, true));
+    assert_eq!(cancelled, (false, None, false, true));
+    assert_eq!(again, (true, Some("x".into()), false, true));
+    assert_eq!(
+        line,
+        r#"compose text="ab" marked=false keys=2 seen=active press=none"#
+    );
+}
+
+#[test]
+fn a_commit_replaces_the_preedit_and_a_one_byte_commit_is_a_key_down() {
+    let (converted, one_byte, longer, stored) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_compose(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let commit = |text: Option<&str>| compose(text, Some(ComposeEnd::Commit), None);
+        let open = compose(Some("nihao"), None, Some(id("compose")));
+        let opened = composed(&pilot.handle(open, &mut h.cx).await);
+        assert_eq!(opened, (true, Some("nihao".into()), false, true));
+        let done = composed(&pilot.handle(commit(Some("你好")), &mut h.cx).await);
+        assert_eq!(done, (false, None, false, true));
+        let converted = probe(&h);
+        composed(
+            &pilot
+                .handle(compose(Some("x"), None, None), &mut h.cx)
+                .await,
+        );
+        composed(&pilot.handle(commit(Some("y")), &mut h.cx).await);
+        let one_byte = probe(&h);
+        composed(&pilot.handle(commit(Some("zz")), &mut h.cx).await);
+        let longer = probe(&h);
+        composed(
+            &pilot
+                .handle(compose(Some("q"), None, None), &mut h.cx)
+                .await,
+        );
+        composed(&pilot.handle(commit(None), &mut h.cx).await);
+        (converted, one_byte, longer, probe(&h))
+    });
+    assert_eq!(
+        converted,
+        r#"compose text="你好" marked=false keys=0 seen=active press=none"#
+    );
+    assert_eq!(
+        one_byte,
+        r#"compose text="你好y" marked=false keys=1 seen=active press=none"#
+    );
+    assert_eq!(
+        longer,
+        r#"compose text="你好yzz" marked=false keys=1 seen=active press=none"#
+    );
+    assert_eq!(
+        stored,
+        r#"compose text="你好yzzq" marked=false keys=2 seen=active press=none"#
+    );
+}
+
+#[test]
+fn deactivate_deletes_the_preedit_before_the_window_goes_inactive() {
+    let (gone, line, ticked, back, line_back) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_compose(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let typed = pilot
+            .handle(typing("ab", Some(id("compose"))), &mut h.cx)
+            .await;
+        assert!(matches!(typed, Outcome::Ok(_)), "{typed:?}");
+        composed(
+            &pilot
+                .handle(compose(Some("ni"), None, None), &mut h.cx)
+                .await,
+        );
+        let deactivate = compose(None, Some(ComposeEnd::Deactivate), None);
+        let gone = composed(&pilot.handle(deactivate, &mut h.cx).await);
+        let line = probe(&h);
+        let window = h.pilot_window();
+        for _ in 0..5 {
+            window.tick();
+        }
+        let ticked = is_active(&mut h);
+        let back = composed(
+            &pilot
+                .handle(compose(Some("x"), None, None), &mut h.cx)
+                .await,
+        );
+        let line_back = probe(&h);
+        composed(
+            &pilot
+                .handle(compose(None, Some(ComposeEnd::Cancel), None), &mut h.cx)
+                .await,
+        );
+        (gone, line, ticked, back, line_back)
+    });
+    assert_eq!(gone, (false, None, false, false));
+    assert_eq!(
+        line,
+        r#"compose text="ab" marked=false keys=2 seen=inactive press=none"#
+    );
+    assert!(!ticked);
+    assert_eq!(
+        back,
+        (true, Some("x".into()), false, true),
+        "a compose reactivates first"
+    );
+    assert_eq!(
+        line_back,
+        r#"compose text="abx" marked=true keys=2 seen=active press=none"#
+    );
+}
+
+#[test]
+fn an_idle_cancel_or_deactivate_is_refused_and_sends_nothing() {
+    let (refused, line, active) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_compose(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        assert!(matches!(
+            pilot.handle(click(id("compose")), &mut h.cx).await,
+            Outcome::Ok(_)
+        ));
+        let mut refused = Vec::new();
+        for end in [
+            ComposeEnd::Cancel,
+            ComposeEnd::Deactivate,
+            ComposeEnd::Commit,
+        ] {
+            match pilot
+                .handle(compose(None, Some(end), None), &mut h.cx)
+                .await
+            {
+                Outcome::Err(error) => refused.push((error.code, error.message)),
+                other => panic!("expected a refusal: {other:?}"),
+            }
+        }
+        (refused, probe(&h), is_active(&mut h))
+    });
+    for (code, message) in &refused {
+        assert_eq!(*code, ErrorCode::InvalidArgument, "{message}");
+        assert!(message.contains("nothing is composing"), "{message}");
+    }
+    assert_eq!(
+        line,
+        r#"compose text="" marked=false keys=0 seen=active press=none"#
+    );
+    assert!(active, "a refused deactivate leaves the window active");
+}
+
+#[test]
+fn a_masked_inputs_preedit_is_not_read_back() {
+    let (open, during, done, after) = with_demo(640., 400., 1.0, |mut h| async move {
+        h.demo.update(&mut h.cx, |demo, cx| {
+            demo.configure(&["--secret".to_string()]);
+            cx.notify();
+        });
+        first_frame(&h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let open = composed(
+            &pilot
+                .handle(compose(Some("pw"), None, Some(id("secret"))), &mut h.cx)
+                .await,
+        );
+        let during = h.demo.read_with(&h.cx, |demo, cx| demo.secret_text(cx));
+        let commit = compose(None, Some(ComposeEnd::Commit), None);
+        let done = composed(&pilot.handle(commit, &mut h.cx).await);
+        let after = h.demo.read_with(&h.cx, |demo, cx| demo.secret_text(cx));
+        (open, during, done, after)
+    });
+    assert_eq!(open, (true, None, true, true));
+    assert_eq!(during, "pw");
+    assert_eq!(done, (false, None, true, true));
+    assert_eq!(
+        after, "pw",
+        "the stored preedit is committed, never the mask"
     );
 }
