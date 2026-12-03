@@ -6,7 +6,7 @@ use std::process::{Child, ExitStatus};
 use std::time::{Duration, Instant};
 
 use gpui_pilot_protocol::{
-    A11Y_FRAMES_VERSION, Answered, Appearance, COMPOSE_VERSION, DEFAULT_REFRESH_HZ,
+    A11Y_FRAMES_VERSION, Answered, Appearance, COMPOSE_VERSION, ComposeEnd, DEFAULT_REFRESH_HZ,
     DRAG_BUTTON_VERSION, DROP_VERSION, ErrorCode, HOLD_VERSION, KEY_HOLD_VERSION, LaunchParams,
     MODIFIERS_VERSION, MouseButton, Outcome, PICK_FAIL_VERSION, PROTOCOL_VERSION, PickAnswer,
     PilotError, REFRESH_RATES_HZ, RESIZE_VERSION, Reply, Request, Target, redacted,
@@ -196,6 +196,32 @@ fn not_running() -> ToolError {
         ErrorCode::NotRunning,
         "no app is running; call launch first",
     )
+}
+
+/// The refusal a v0.14.0 or v0.14.1 host gives a `compose` deactivate with nothing composing.
+const OLD_IDLE_DEACTIVATE: &str = "nothing is composing; start one with text";
+
+/// Rewrites an older host's refusal of an idle `compose` deactivate to name the host that
+/// allows it. Both hosts speak protocol 16, so no version gate can tell them apart.
+fn name_idle_deactivate_host(request: &Request, error: ToolError) -> ToolError {
+    let idle_deactivate = matches!(
+        request,
+        Request::Compose {
+            text: None,
+            end: Some(ComposeEnd::Deactivate),
+            ..
+        }
+    );
+    if idle_deactivate
+        && error.error.code == ErrorCode::InvalidArgument
+        && error.error.message.contains(OLD_IDLE_DEACTIVATE)
+    {
+        return ToolError::new(
+            ErrorCode::Unsupported,
+            "compose deactivate with nothing composing needs a host built from v0.14.2 or later",
+        );
+    }
+    error
 }
 
 /// Refuses, before anything reaches the host, a request that uses a field the host's protocol
@@ -787,11 +813,12 @@ impl Driver {
         if let Some(text) = &text {
             self.remember(text);
         }
-        let reply = match self.call(args.request(), budget) {
+        let request = args.request();
+        let reply = match self.call(request.clone(), budget) {
             Ok(reply) => reply,
             Err(error) => match (&text, redact) {
                 (Some(text), true) => return Err(scrub_error(error, text)),
-                _ => return Err(error),
+                _ => return Err(name_idle_deactivate_host(&request, error)),
             },
         };
         let mut result = structured(&reply);
@@ -2017,6 +2044,41 @@ mod tests {
             error.error.message
         );
         assert!(refuse_unsupported(&compose, COMPOSE_VERSION).is_ok());
+    }
+
+    #[test]
+    fn an_old_hosts_idle_deactivate_refusal_names_the_fixed_host() {
+        let compose = |text: Option<&str>, end| Request::Compose {
+            text: text.map(str::to_owned),
+            end,
+            target: None,
+            timeout_ms: 0,
+            settle_ms: 0,
+        };
+        let refusal = || {
+            ToolError::new(
+                ErrorCode::InvalidArgument,
+                "nothing is composing; start one with text",
+            )
+        };
+        let deactivate = compose(None, Some(ComposeEnd::Deactivate));
+        let error = name_idle_deactivate_host(&deactivate, refusal());
+        assert_eq!(error.code(), ErrorCode::Unsupported);
+        assert!(
+            error.error.message.contains("v0.14.2"),
+            "{}",
+            error.error.message
+        );
+        for other in [
+            compose(None, Some(ComposeEnd::Cancel)),
+            compose(None, Some(ComposeEnd::Commit)),
+        ] {
+            let kept = name_idle_deactivate_host(&other, refusal());
+            assert_eq!(kept.code(), ErrorCode::InvalidArgument);
+        }
+        let unrelated = ToolError::new(ErrorCode::InvalidArgument, "deactivate left the window");
+        let kept = name_idle_deactivate_host(&deactivate, unrelated);
+        assert_eq!(kept.code(), ErrorCode::InvalidArgument);
     }
 
     /// A fake host answering every `compose` with its own text as the open preedit; a text
