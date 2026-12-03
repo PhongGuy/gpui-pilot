@@ -6,7 +6,7 @@ mod common;
 use std::time::Duration;
 
 use common::{Harness, first_frame, with_demo};
-use gpui_pilot_host::{Pilot, settle};
+use gpui_pilot_host::{INACTIVE_IDLE_MS, Pilot, settle, ticks_for};
 use gpui_pilot_protocol::{MouseButton, Outcome, Request, Segment, Target};
 
 async fn open_compose(h: &mut Harness) {
@@ -102,4 +102,94 @@ fn nothing_focused_installs_no_input_handler() {
         h.pilot_window().with_input_handler(|_| ()).is_some()
     });
     assert!(!found);
+}
+
+fn is_active(h: &mut Harness) -> bool {
+    h.window
+        .update(&mut h.cx, |_, window, _| window.is_window_active())
+        .expect("the demo window is open")
+}
+
+fn bump(h: &mut Harness) {
+    h.demo.update(&mut h.cx, |demo, cx| {
+        demo.compose_keys += 1;
+        cx.notify();
+    });
+}
+
+#[test]
+fn a_deactivated_window_stays_inactive_until_reactivated() {
+    let (ticked, seen_off, back, seen_on) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_compose(&mut h).await;
+        let window = h.pilot_window();
+        window.set_active(false);
+        for _ in 0..5 {
+            window.tick();
+        }
+        h.cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
+        let ticked = is_active(&mut h);
+        let seen_off = probe(&h);
+        window.set_active(true);
+        let back = is_active(&mut h);
+        (ticked, seen_off, back, probe(&h))
+    });
+    assert!(!ticked, "a tick re-activated the window");
+    assert!(
+        seen_off.ends_with(" seen=inactive press=none"),
+        "{seen_off}"
+    );
+    assert!(back);
+    assert!(seen_on.ends_with(" seen=active press=none"), "{seen_on}");
+}
+
+#[test]
+fn settling_an_inactive_window_waits_out_two_inactive_intervals() {
+    let (active, inactive) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_compose(&mut h).await;
+        let window = h.pilot_window();
+        let active = settle(&h.platform, &window, &h.cx, Duration::from_secs(2)).await;
+        window.set_active(false);
+        settle(&h.platform, &window, &h.cx, Duration::from_secs(2)).await;
+        let inactive = settle(&h.platform, &window, &h.cx, Duration::from_secs(2)).await;
+        (active, inactive)
+    });
+    let inactive_ticks = ticks_for(INACTIVE_IDLE_MS, 60);
+    assert!(
+        active.settled && active.ticks < inactive_ticks,
+        "{active:?}"
+    );
+    assert!(
+        inactive.settled && inactive.ticks >= inactive_ticks,
+        "{inactive:?}"
+    );
+}
+
+#[test]
+fn an_app_change_made_while_inactive_is_in_the_settled_frame() {
+    let (before, settled_hash, later) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_compose(&mut h).await;
+        let window = h.pilot_window();
+        window.set_active(false);
+        settle(&h.platform, &window, &h.cx, Duration::from_secs(2)).await;
+        let before = window.last_frame().unwrap().unwrap().hash();
+        // Draw one change now, so GPUI throttles the next one for its inactive interval.
+        bump(&mut h);
+        window.tick();
+        bump(&mut h);
+        let done = settle(&h.platform, &window, &h.cx, Duration::from_secs(2)).await;
+        assert!(done.settled, "{done:?}");
+        let settled_hash = window.last_frame().unwrap().unwrap().hash();
+        h.cx.background_executor()
+            .timer(Duration::from_millis(200))
+            .await;
+        let later = window.last_frame().unwrap().unwrap().hash();
+        (before, settled_hash, later)
+    });
+    assert_ne!(before, settled_hash);
+    assert_eq!(
+        settled_hash, later,
+        "settle returned before the throttled frame drew"
+    );
 }

@@ -30,5 +30,7 @@ pub use resolve::{
     segment_matches, segment_of, subtree, to_nodes,
 };
 pub use server::{Launch, PilotApp, run};
-pub use settle::{IDLE_MS, QUIET_LAYOUT_MS, SettleTracker, Settled, settle, ticks_for};
+pub use settle::{
+    IDLE_MS, INACTIVE_IDLE_MS, QUIET_LAYOUT_MS, SettleTracker, Settled, settle, ticks_for,
+};
 pub use window::{Dialog, Frame, PilotWindow};
