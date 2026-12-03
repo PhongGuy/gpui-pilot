@@ -2,11 +2,11 @@ use std::io::Cursor;
 use std::time::{Duration, Instant};
 
 use gpui_pilot_protocol::{
-    Answered, Appearance, BackendFrame, BuildInfo, ClientFrame, DEFAULT_REFRESH_HZ, DialogInfo,
-    DialogLevel, ErrorCode, FrameError, KEY_HOLD_VERSION, KeyPhase, LaunchParams, Modifier,
-    MouseButton, Node, Outcome, PROTOCOL_VERSION, PickAnswer, PilotError, PromptInfo, PromptKind,
-    REFRESH_RATES_HZ, Recorder, Rect, Reply, Request, Segment, Target, WaitUntil, Wheel,
-    WindowInfo, read_line, write_line,
+    Answered, Appearance, BackendFrame, BuildInfo, COMPOSE_VERSION, ClientFrame, ComposeEnd,
+    DEFAULT_REFRESH_HZ, DialogInfo, DialogLevel, ErrorCode, FrameError, KEY_HOLD_VERSION, KeyPhase,
+    LaunchParams, Modifier, MouseButton, Node, Outcome, PROTOCOL_VERSION, PickAnswer, PilotError,
+    PromptInfo, PromptKind, REFRESH_RATES_HZ, Recorder, Rect, Reply, Request, Segment, Target,
+    WaitUntil, Wheel, WindowInfo, read_line, write_line,
 };
 use serde_json::{Value, json};
 
@@ -1032,4 +1032,57 @@ fn version_fifteen_holds_keys_and_names_a_step_start() {
         serde_json::from_value::<Reply>(serde_json::to_value(&step).unwrap()).unwrap(),
         step
     );
+}
+
+#[test]
+fn version_sixteen_composes() {
+    const { assert!(PROTOCOL_VERSION >= 16 && COMPOSE_VERSION == 16) };
+    let preedit = Request::Compose {
+        text: Some("ni".into()),
+        end: None,
+        target: None,
+        timeout_ms: 1000,
+        settle_ms: 500,
+    };
+    let value = serde_json::to_value(&preedit).unwrap();
+    assert_eq!(value["op"], json!("compose"));
+    assert!(value.get("end").is_none(), "{value}");
+    round_trip(preedit);
+    for (end, word) in [
+        (ComposeEnd::Commit, "commit"),
+        (ComposeEnd::Cancel, "cancel"),
+        (ComposeEnd::Deactivate, "deactivate"),
+    ] {
+        let request = Request::Compose {
+            text: None,
+            end: Some(end),
+            target: Some(Target::Point { x: 1.0, y: 2.0 }),
+            timeout_ms: 0,
+            settle_ms: 0,
+        };
+        let value = serde_json::to_value(&request).unwrap();
+        assert_eq!(value["end"], json!(word));
+        assert!(value.get("text").is_none(), "{value}");
+        round_trip(request);
+    }
+    let open = Reply::Compose {
+        composing: true,
+        marked: Some("ni".into()),
+        masked: false,
+        active: true,
+        settled: true,
+    };
+    let back: Reply = serde_json::from_value(serde_json::to_value(&open).unwrap()).unwrap();
+    assert_eq!(back, open);
+    let closed = Reply::Compose {
+        composing: false,
+        marked: None,
+        masked: false,
+        active: false,
+        settled: true,
+    };
+    let value = serde_json::to_value(&closed).unwrap();
+    assert!(value.get("marked").is_none(), "{value}");
+    assert_eq!(value["active"], json!(false));
+    assert_eq!(serde_json::from_value::<Reply>(value).unwrap(), closed);
 }

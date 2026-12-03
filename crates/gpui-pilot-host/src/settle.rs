@@ -115,9 +115,9 @@ pub struct Settled {
 }
 
 /// Waits on the window's frame ticks until `IDLE_MS` (`INACTIVE_IDLE_MS` while the window is
-/// inactive) of them in a row find no pending work, no failed render and no new pixels, or `QUIET_LAYOUT_MS` of them find no pending work and an
-/// unchanged layout, counted in ticks at the platform's refresh rate. A spent `budget` or a
-/// closed window yields `settled: false`.
+/// inactive) of them in a row find no pending work, no failed render and no new pixels, or
+/// `QUIET_LAYOUT_MS` of them find no pending work and an unchanged layout, counted in ticks at
+/// the platform's refresh rate. A spent `budget` or a closed window yields `settled: false`.
 pub async fn settle(
     platform: &PilotPlatform,
     window: &PilotWindow,
