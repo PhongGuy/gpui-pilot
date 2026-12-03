@@ -760,7 +760,7 @@ fn a_targeted_type_and_a_drag_press_unmark_first() {
 
 #[test]
 fn only_a_press_keys_or_compose_give_the_window_focus_back() {
-    let (still, seen_off, keyed, line_keyed, clicked) =
+    let (still, seen_off, keyed, line_keyed, clicked, line_clicked) =
         with_demo(640., 400., 1.0, |mut h| async move {
             open_compose(&mut h).await;
             let pilot = Pilot::new(h.platform.clone());
@@ -834,7 +834,8 @@ fn only_a_press_keys_or_compose_give_the_window_focus_back() {
                 pilot.handle(click(id("compose-other")), &mut h.cx).await,
                 Outcome::Ok(_)
             ));
-            (still, seen_off, keyed, line_keyed, is_active(&mut h))
+            let clicked = is_active(&mut h);
+            (still, seen_off, keyed, line_keyed, clicked, probe(&h))
         });
     assert!(
         !still,
@@ -850,4 +851,30 @@ fn only_a_press_keys_or_compose_give_the_window_focus_back() {
         r#"compose text="abx" marked=false keys=3 seen=active press=none"#
     );
     assert!(clicked);
+    assert_eq!(
+        line_clicked, r#"compose text="abx" marked=false keys=3 seen=active press=clean"#,
+        "the click's reactivation reached the app's activation observer"
+    );
+}
+
+#[test]
+fn a_commit_straight_after_deactivate_reactivates_the_window_first() {
+    let (gone, done, line, active) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_compose(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let open = compose(Some("nihao"), None, Some(id("compose")));
+        composed(&pilot.handle(open, &mut h.cx).await);
+        let deactivate = compose(None, Some(ComposeEnd::Deactivate), None);
+        let gone = composed(&pilot.handle(deactivate, &mut h.cx).await);
+        let commit = compose(Some("你好"), Some(ComposeEnd::Commit), None);
+        let done = composed(&pilot.handle(commit, &mut h.cx).await);
+        (gone, done, probe(&h), is_active(&mut h))
+    });
+    assert_eq!(gone, (false, None, false, false));
+    assert_eq!(done, (false, None, false, true));
+    assert!(active);
+    assert_eq!(
+        line,
+        r#"compose text="你好" marked=false keys=0 seen=active press=none"#
+    );
 }

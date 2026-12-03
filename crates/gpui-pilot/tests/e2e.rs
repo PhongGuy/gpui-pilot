@@ -1438,6 +1438,31 @@ async fn a_held_drag_waits_for_escape_and_a_later_release() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn closing_the_app_during_a_held_drag_sends_no_release() {
+    let pilot = Pilot::start(Some(&config())).await;
+    let mut args = launch_args();
+    args["args"] = json!(["--persist"]);
+    let launched = pilot.ok("launch", args).await;
+    let clicks = PathBuf::from(launched["data_dir"].as_str().unwrap()).join("clicks");
+    let count = || std::fs::read_to_string(&clicks).ok();
+
+    // A release over Count clicks it, and the app writes the count through at once.
+    let hold = json!({"from": id("count"), "to": id("count"), "hold": true});
+    let held = pilot.ok("drag", hold.clone()).await;
+    assert_eq!(held["held"], json!(true), "{held}");
+    pilot.ok("drag", json!({})).await;
+    assert_eq!(count().as_deref(), Some("1"));
+
+    pilot.ok("drag", hold).await;
+    pilot.ok("close", json!({"keep_data": true})).await;
+    assert_eq!(
+        count().as_deref(),
+        Some("1"),
+        "close released the held button"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_held_drag_is_refused_for_a_protocol_thirteen_host() {
     let scripts = tempfile::tempdir().unwrap();
     let host = old_host(scripts.path(), 13);
