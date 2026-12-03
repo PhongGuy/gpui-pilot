@@ -422,10 +422,6 @@ pub(crate) struct ComposeArgs {
     /// Report the text only as `<redacted N chars>`, for secrets in inputs that are not
     /// masked. Text composed into a masked or password input is redacted without it.
     #[serde(default)]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read once the driver redacts compose replies")
-    )]
     pub redact: bool,
     /// How long to wait for the target to be actionable.
     #[serde(default = "action_timeout_ms")]

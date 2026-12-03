@@ -1553,3 +1553,45 @@ async fn compose_is_refused_for_a_protocol_fifteen_host() {
     let requests = std::fs::read_to_string(scripts.path().join("requests")).unwrap();
     assert!(!requests.contains(r#""op":"compose""#), "{requests}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn composes_commits_redacts_and_deactivates_through_the_server() {
+    let pilot = Pilot::start(Some(&config())).await;
+    let mut launch = launch_args();
+    launch["args"] = json!(["--compose"]);
+    pilot.ok("launch", launch).await;
+    let open = pilot
+        .ok("compose", json!({"text": "nihao", "target": id("compose")}))
+        .await;
+    assert_eq!(open["composing"], json!(true), "{open}");
+    assert_eq!(open["marked"], json!("nihao"), "{open}");
+    assert_eq!(open["active"], json!(true), "{open}");
+    let refused = pilot.err("key", json!({"keys": "a"})).await;
+    assert_eq!(refused["code"], json!("InvalidArgument"), "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("a composition is open"),
+        "{refused}"
+    );
+    let done = pilot
+        .ok("compose", json!({"text": "你好", "end": "commit"}))
+        .await;
+    assert_eq!(done["composing"], json!(false), "{done}");
+    assert!(done.get("marked").is_none(), "{done}");
+    let secret = pilot
+        .ok("compose", json!({"text": "hunter22", "redact": true}))
+        .await;
+    assert_eq!(secret["redacted"], json!("<redacted 8 chars>"), "{secret}");
+    assert_eq!(secret["marked"], json!("<redacted 8 chars>"), "{secret}");
+    let gone = pilot.ok("compose", json!({"end": "deactivate"})).await;
+    assert_eq!(gone["active"], json!(false), "{gone}");
+    assert_eq!(
+        readout(&pilot, "compose-probe").await,
+        Some(json!(
+            r#"compose text="你好" marked=false keys=0 seen=inactive press=none"#
+        ))
+    );
+    pilot.ok("close", json!({})).await;
+}

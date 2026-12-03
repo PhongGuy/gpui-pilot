@@ -20,7 +20,7 @@ pub(crate) fn bound_values(reply: &mut Value) {
         Value::Array(items) => items.iter_mut().for_each(bound_values),
         Value::Object(fields) => {
             if is_node(fields) && !fields.contains_key("value_chars") {
-                cut(fields);
+                cut(fields, "value");
             }
             fields.values_mut().for_each(bound_values);
         }
@@ -34,8 +34,10 @@ fn is_node(fields: &serde_json::Map<String, Value>) -> bool {
         && fields.get("value").is_some_and(Value::is_string)
 }
 
-fn cut(fields: &mut serde_json::Map<String, Value>) {
-    let Some(Value::String(text)) = fields.get("value") else {
+/// Cuts the string `field` of `fields` past the cap to its head and tail, beside
+/// `<field>_chars` and `<field>_cut`.
+pub(crate) fn cut(fields: &mut serde_json::Map<String, Value>, field: &str) {
+    let Some(Value::String(text)) = fields.get(field) else {
         return;
     };
     let total = text.chars().count();
@@ -44,9 +46,9 @@ fn cut(fields: &mut serde_json::Map<String, Value>) {
     }
     let head: String = text.chars().take(VALUE_KEEP_CHARS).collect();
     let tail: String = text.chars().skip(total - VALUE_KEEP_CHARS).collect();
-    fields.insert("value".into(), Value::String(format!("{head}…{tail}")));
-    fields.insert("value_chars".into(), total.into());
-    fields.insert("value_cut".into(), true.into());
+    fields.insert(field.into(), Value::String(format!("{head}…{tail}")));
+    fields.insert(format!("{field}_chars"), total.into());
+    fields.insert(format!("{field}_cut"), true.into());
 }
 
 /// Replaces the value of each shallowest node in `nodes` with the slice of `length` chars at
