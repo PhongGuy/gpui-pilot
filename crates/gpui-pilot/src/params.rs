@@ -4,8 +4,8 @@ use crate::bound::MAX_SLICE_CHARS;
 use crate::config::Mode;
 use crate::error::ToolError;
 use gpui_pilot_protocol::{
-    Appearance, ErrorCode, KeyPhase, MAX_NOTCHES, Modifier, MouseButton, NOTCH_MS_RANGE,
-    PickAnswer, Reply, Request, Segment, Target, WaitUntil, Wheel,
+    Appearance, ComposeEnd, ErrorCode, KeyPhase, MAX_NOTCHES, Modifier, MouseButton,
+    NOTCH_MS_RANGE, PickAnswer, Reply, Request, Segment, Target, WaitUntil, Wheel,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,28 @@ impl From<AppearanceArg> for Appearance {
         match appearance {
             AppearanceArg::Light => Appearance::Light,
             AppearanceArg::Dark => Appearance::Dark,
+        }
+    }
+}
+
+/// How a `compose` call ends the composition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ComposeEndArg {
+    /// Commit the preedit, or `text` when given, into the input.
+    Commit,
+    /// Clear the preedit and leave the input as it was.
+    Cancel,
+    /// Drop the preedit and mark the window inactive, as a compositor's focus loss does.
+    Deactivate,
+}
+
+impl From<ComposeEndArg> for ComposeEnd {
+    fn from(end: ComposeEndArg) -> Self {
+        match end {
+            ComposeEndArg::Commit => ComposeEnd::Commit,
+            ComposeEndArg::Cancel => ComposeEnd::Cancel,
+            ComposeEndArg::Deactivate => ComposeEnd::Deactivate,
         }
     }
 }
@@ -387,6 +409,33 @@ pub(crate) struct TypeArgs {
     pub settle_ms: u64,
 }
 
+/// Arguments of `compose`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ComposeArgs {
+    /// The preedit to set, or with `end: commit` the text to commit.
+    pub text: Option<String>,
+    /// End the composition: `commit`, `cancel` or `deactivate`.
+    pub end: Option<ComposeEndArg>,
+    /// Click this element first to focus it; only with `text`.
+    pub target: Option<TargetArg>,
+    /// Report the text only as `<redacted N chars>`, for secrets in inputs that are not
+    /// masked. Text composed into a masked or password input is redacted without it.
+    #[serde(default)]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read once the driver redacts compose replies")
+    )]
+    pub redact: bool,
+    /// How long to wait for the target to be actionable.
+    #[serde(default = "action_timeout_ms")]
+    pub timeout_ms: u64,
+    /// How long to wait for the app to settle afterwards. Headless also waits for the app's
+    /// background work to finish, so a long background job can use the whole budget.
+    #[serde(default = "settle_ms")]
+    pub settle_ms: u64,
+}
+
 /// Arguments of `key`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -655,6 +704,18 @@ impl TypeArgs {
         Request::Type {
             text: self.text,
             target: self.target.map(Target::from),
+            timeout_ms: self.timeout_ms,
+            settle_ms: self.settle_ms,
+        }
+    }
+}
+
+impl ComposeArgs {
+    pub fn request(&self) -> Request {
+        Request::Compose {
+            text: self.text.clone(),
+            end: self.end.map(ComposeEnd::from),
+            target: self.target.clone().map(Target::from),
             timeout_ms: self.timeout_ms,
             settle_ms: self.settle_ms,
         }
@@ -931,7 +992,7 @@ pub(crate) fn structured(reply: &Reply) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_pilot_protocol::{Answered, Modifier, Node, Rect, Wheel};
+    use gpui_pilot_protocol::{Answered, ComposeEnd, Modifier, Node, Rect, Wheel};
     use serde_json::json;
 
     #[test]
@@ -957,6 +1018,38 @@ mod tests {
         assert_eq!(alone.code(), ErrorCode::InvalidArgument);
         let long = json!({"within": within, "value_slice": {"offset": 0, "length": 65_537}});
         assert_eq!(slice(long).unwrap_err().code(), ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn compose_maps_text_end_and_target() {
+        let request = |value: Value| args::<ComposeArgs>(value).unwrap().request();
+        match request(json!({"text": "ni"})) {
+            Request::Compose {
+                text, end, target, ..
+            } => {
+                assert_eq!(text.as_deref(), Some("ni"));
+                assert_eq!(end, None);
+                assert_eq!(target, None);
+            }
+            other => panic!("{other:?}"),
+        }
+        for (word, end) in [
+            ("commit", ComposeEnd::Commit),
+            ("cancel", ComposeEnd::Cancel),
+            ("deactivate", ComposeEnd::Deactivate),
+        ] {
+            match request(json!({"end": word, "target": {"id": ["compose"]}})) {
+                Request::Compose {
+                    end: got,
+                    target: Some(_),
+                    ..
+                } => assert_eq!(got, Some(end)),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(args::<ComposeArgs>(json!({"end": "escape"})).is_err());
+        let secret: ComposeArgs = args(json!({"text": "pw", "redact": true})).unwrap();
+        assert!(secret.redact);
     }
 
     #[test]

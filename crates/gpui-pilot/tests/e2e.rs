@@ -1532,3 +1532,24 @@ async fn held_keys_are_refused_for_a_protocol_fourteen_host() {
     let requests = std::fs::read_to_string(scripts.path().join("requests")).unwrap();
     assert!(!requests.contains(r#""phase""#), "{requests}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn compose_is_refused_for_a_protocol_fifteen_host() {
+    let scripts = tempfile::tempdir().unwrap();
+    let host = old_host(scripts.path(), 15);
+    let pilot = Pilot::start(Some(&format!(
+        "[headless]\nbinary = \"{}\"\n",
+        host.display()
+    )))
+    .await;
+    pilot.ok("launch", launch_args()).await;
+    let refused = pilot.err("compose", json!({"text": "ni"})).await;
+    assert_eq!(refused["code"], json!("Unsupported"), "{refused}");
+    assert!(
+        refused["message"].as_str().unwrap().contains("v0.14.0"),
+        "{refused}"
+    );
+    pilot.ok("close", json!({})).await;
+    let requests = std::fs::read_to_string(scripts.path().join("requests")).unwrap();
+    assert!(!requests.contains(r#""op":"compose""#), "{requests}");
+}

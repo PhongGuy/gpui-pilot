@@ -6,10 +6,10 @@ use std::process::{Child, ExitStatus};
 use std::time::{Duration, Instant};
 
 use gpui_pilot_protocol::{
-    A11Y_FRAMES_VERSION, Answered, Appearance, DEFAULT_REFRESH_HZ, DRAG_BUTTON_VERSION,
-    DROP_VERSION, ErrorCode, HOLD_VERSION, KEY_HOLD_VERSION, LaunchParams, MODIFIERS_VERSION,
-    MouseButton, Outcome, PICK_FAIL_VERSION, PROTOCOL_VERSION, PickAnswer, PilotError,
-    REFRESH_RATES_HZ, RESIZE_VERSION, Reply, Request, Target,
+    A11Y_FRAMES_VERSION, Answered, Appearance, COMPOSE_VERSION, DEFAULT_REFRESH_HZ,
+    DRAG_BUTTON_VERSION, DROP_VERSION, ErrorCode, HOLD_VERSION, KEY_HOLD_VERSION, LaunchParams,
+    MODIFIERS_VERSION, MouseButton, Outcome, PICK_FAIL_VERSION, PROTOCOL_VERSION, PickAnswer,
+    PilotError, REFRESH_RATES_HZ, RESIZE_VERSION, Reply, Request, Target,
 };
 use gpui_pilot_session::SessionError;
 use gpui_pilot_session::sandbox;
@@ -23,7 +23,7 @@ use crate::launch::{
     session_command, spawn_host, start_host,
 };
 use crate::params::{
-    CloseArgs, LaunchArgs, Network, ScreenshotArgs, TypeArgs, absolute, structured,
+    CloseArgs, ComposeArgs, LaunchArgs, Network, ScreenshotArgs, TypeArgs, absolute, structured,
 };
 use crate::redact::{scrub_error, typed_result};
 use crate::stage::Stage;
@@ -201,8 +201,9 @@ fn not_running() -> ToolError {
 /// predates: `modifiers` on `click` and `drag` need a protocol 8 host, and a non-left `button`
 /// on `drag` a protocol 9 one, `drop` a protocol 10 one, `resize` a protocol 11 one, `a11y`
 /// on `frames` a protocol 12 one, `fail` on `pick_file` a protocol 13 one, a held or
-/// continued drag a protocol 14 one and a held or released `key` a protocol 15 one; an older
-/// host would close the connection on them or refuse them as unreadable.
+/// continued drag a protocol 14 one, a held or released `key` a protocol 15 one and `compose`
+/// a protocol 16 one; an older host would close the connection on them or refuse them as
+/// unreadable.
 fn refuse_unsupported(request: &Request, host_version: u32) -> Result<(), ToolError> {
     if matches!(
         request,
@@ -216,6 +217,15 @@ fn refuse_unsupported(request: &Request, host_version: u32) -> Result<(), ToolEr
             ErrorCode::Unsupported,
             format!(
                 "`fail` on pick_file needs a host built from v0.10.0 or later; \
+                 this host speaks protocol {host_version}"
+            ),
+        ));
+    }
+    if matches!(request, Request::Compose { .. }) && host_version < COMPOSE_VERSION {
+        return Err(ToolError::new(
+            ErrorCode::Unsupported,
+            format!(
+                "compose needs a host built from v0.14.0 or later; \
                  this host speaks protocol {host_version}"
             ),
         ));
@@ -765,6 +775,13 @@ impl Driver {
         }
     }
 
+    /// Forwards a `compose` and reports its reply.
+    pub fn compose(&mut self, args: ComposeArgs) -> Result<Value, ToolError> {
+        let budget = Duration::from_millis(args.timeout_ms.saturating_add(args.settle_ms));
+        let reply = self.call(args.request(), budget)?;
+        Ok(structured(&reply))
+    }
+
     /// Sends a long headless `type` as `TYPE_CHUNK_CHARS` pieces, each with its own reply
     /// deadline. The focusing click rides the first piece and only the last one settles, so a
     /// text of one chunk or less is a single plain call. A failure reports a lower bound on
@@ -989,8 +1006,8 @@ mod tests {
     use crate::launch::ProcessGroup;
     use crate::launch::tests::short_temp;
     use gpui_pilot_protocol::{
-        A11Y_FRAMES_VERSION, HOLD_VERSION, KeyPhase, MIN_HOST_VERSION, Modifier, PICK_FAIL_VERSION,
-        PickAnswer, Request,
+        A11Y_FRAMES_VERSION, COMPOSE_VERSION, HOLD_VERSION, KeyPhase, MIN_HOST_VERSION, Modifier,
+        PICK_FAIL_VERSION, PickAnswer, Request,
     };
     use serde_json::json;
     use std::os::unix::process::CommandExt;
@@ -1952,5 +1969,24 @@ mod tests {
             assert!(refuse_unsupported(&key(Some(phase)), KEY_HOLD_VERSION).is_ok());
         }
         assert!(refuse_unsupported(&key(None), MIN_HOST_VERSION).is_ok());
+    }
+
+    #[test]
+    fn compose_is_refused_for_a_host_before_protocol_sixteen() {
+        let compose = Request::Compose {
+            text: Some("ni".into()),
+            end: None,
+            target: None,
+            timeout_ms: 0,
+            settle_ms: 0,
+        };
+        let error = refuse_unsupported(&compose, COMPOSE_VERSION - 1).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Unsupported);
+        assert!(
+            error.error.message.contains("v0.14.0") && error.error.message.contains("protocol 15"),
+            "{}",
+            error.error.message
+        );
+        assert!(refuse_unsupported(&compose, COMPOSE_VERSION).is_ok());
     }
 }
