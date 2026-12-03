@@ -1620,3 +1620,25 @@ async fn composes_commits_redacts_and_deactivates_through_the_server() {
     );
     pilot.ok("close", json!({})).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deactivates_with_nothing_composing_through_the_server() {
+    let pilot = Pilot::start(Some(&config())).await;
+    let mut launch = launch_args();
+    launch["args"] = json!(["--compose"]);
+    pilot.ok("launch", launch).await;
+    pilot
+        .ok("type", json!({"text": "ab", "target": id("compose")}))
+        .await;
+    let gone = pilot.ok("compose", json!({"end": "deactivate"})).await;
+    assert_eq!(gone["composing"], json!(false), "{gone}");
+    assert_eq!(gone["active"], json!(false), "{gone}");
+    assert!(gone.get("marked").is_none(), "{gone}");
+    assert_eq!(
+        readout(&pilot, "compose-probe").await,
+        Some(json!(
+            r#"compose text="ab" marked=false keys=2 seen=inactive press=none"#
+        ))
+    );
+    pilot.ok("close", json!({})).await;
+}
