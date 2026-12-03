@@ -98,6 +98,8 @@ struct State {
     tick_started: Option<Instant>,
     recorder: Option<Recorder>,
     activated: bool,
+    /// The first tick's activation has run; later ticks leave `activated` to `set_active`.
+    first_tick_done: bool,
     title: String,
     fullscreen: bool,
     input_handler: Option<PlatformInputHandler>,
@@ -162,6 +164,7 @@ impl PilotWindow {
             tick_started: None,
             recorder: None,
             activated: false,
+            first_tick_done: false,
             title: String::new(),
             fullscreen: false,
             input_handler: None,
@@ -222,6 +225,43 @@ impl PilotWindow {
     /// The ticker's latest wake: the deadline it waited for and when it woke.
     pub fn last_wake(&self) -> Option<(Instant, Instant)> {
         self.0.borrow().last_wake
+    }
+
+    /// Calls `f` with the input handler GPUI installed for the focused element, as a platform's
+    /// input-method client does, and puts it back (over any handler installed meanwhile);
+    /// `None` when nothing focused takes text. Call it outside any GPUI update: inside one the
+    /// handler's calls do nothing.
+    pub fn with_input_handler<R>(
+        &self,
+        f: impl FnOnce(&mut PlatformInputHandler) -> R,
+    ) -> Option<R> {
+        // Taken in its own statement: the kit's handler calls back into this window, so no
+        // borrow may be held while `f` runs.
+        let taken = self.0.borrow_mut().input_handler.take();
+        let mut handler = taken?;
+        let result = f(&mut handler);
+        self.0.borrow_mut().input_handler = Some(handler);
+        Some(result)
+    }
+
+    /// Gives the window keyboard focus or takes it away, as a compositor's `wl_keyboard`
+    /// enter or leave does: GPUI's active-status callback runs at once. Call it outside any
+    /// GPUI update.
+    pub fn set_active(&self, active: bool) {
+        let callback = {
+            let mut state = self.0.borrow_mut();
+            state.activated = active;
+            state.active_status_change.take()
+        };
+        if let Some(mut callback) = callback {
+            callback(active);
+            self.0.borrow_mut().active_status_change = Some(callback);
+        }
+    }
+
+    /// Whether the window has keyboard focus (what `is_active` reports to GPUI).
+    pub fn active(&self) -> bool {
+        self.0.borrow().activated
     }
 
     /// The prompt waiting for an answer, if any.
@@ -439,7 +479,7 @@ impl PilotWindow {
     }
 
     /// Delivers one frame request, as a compositor's frame callback would, then tells every
-    /// `ticks` subscriber whether it presented. The first tick also reports the window active,
+    /// `ticks` subscriber whether it presented. The first tick also reports the window active once,
     /// since GPUI throttles inactive windows. No borrow is held across a callback, because the
     /// frame callback re-enters `draw`. A new frame is hashed only while a subscriber listens.
     pub fn tick(&self) {
@@ -476,18 +516,10 @@ impl PilotWindow {
     }
 
     fn deliver_frame_request(&self) {
-        let activate = {
-            let mut state = self.0.borrow_mut();
-            if state.activated {
-                None
-            } else {
-                state.activated = true;
-                state.active_status_change.take()
-            }
-        };
-        if let Some(mut callback) = activate {
-            callback(true);
-            self.0.borrow_mut().active_status_change = Some(callback);
+        // One-shot: a later tick that re-activated would undo `set_active(false)`.
+        let first = !std::mem::replace(&mut self.0.borrow_mut().first_tick_done, true);
+        if first && !self.active() {
+            self.set_active(true);
         }
         let Some(mut request_frame) = self.0.borrow_mut().request_frame.take() else {
             return;

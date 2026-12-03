@@ -1050,6 +1050,11 @@ impl Agent {
                 ErrorCode::Unsupported,
                 "drop is headless only for now; session mode cannot drag files into the window",
             ))),
+            // KWin's virtual session runs no input method the agent could drive.
+            Request::Compose { .. } => Err(Failure::Pilot(PilotError::new(
+                ErrorCode::Unsupported,
+                "compose is headless only; session mode has no input method yet",
+            ))),
             Request::Resize {
                 width,
                 height,

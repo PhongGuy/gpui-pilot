@@ -21,6 +21,10 @@ pub const IDLE_MS: u64 = 32;
 /// settled.
 pub const QUIET_LAYOUT_MS: u64 = 160;
 
+/// How long pixels must stay still on an inactive window: two of GPUI's default inactive frame
+/// intervals (33.3 ms), so a throttled frame never reads as quiet.
+pub const INACTIVE_IDLE_MS: u64 = 67;
+
 /// The number of frame ticks at `refresh_hz` that span `ms`: ceil(ms * refresh_hz / 1000).
 pub fn ticks_for(ms: u64, refresh_hz: u32) -> u32 {
     let ticks = (ms * u64::from(refresh_hz)).div_ceil(1000);
@@ -35,6 +39,9 @@ pub struct SettleTracker {
     animating: bool,
     idle_ticks: u32,
     quiet_layout_ticks: u32,
+    /// `idle_ticks` while active and while inactive, at this tracker's refresh rate.
+    active_idle_ticks: u32,
+    inactive_idle_ticks: u32,
 }
 
 impl SettleTracker {
@@ -48,6 +55,8 @@ impl SettleTracker {
             animating: false,
             idle_ticks: ticks_for(IDLE_MS, refresh_hz),
             quiet_layout_ticks: ticks_for(QUIET_LAYOUT_MS, refresh_hz),
+            active_idle_ticks: ticks_for(IDLE_MS, refresh_hz),
+            inactive_idle_ticks: ticks_for(INACTIVE_IDLE_MS, refresh_hz),
         }
     }
 
@@ -78,6 +87,16 @@ impl SettleTracker {
         self.animating
     }
 
+    /// Switches the pixel threshold to `INACTIVE_IDLE_MS` while the window is inactive, and
+    /// back to `IDLE_MS`; the quiet ticks counted so far carry over.
+    pub fn set_inactive(&mut self, inactive: bool) {
+        self.idle_ticks = if inactive {
+            self.inactive_idle_ticks
+        } else {
+            self.active_idle_ticks
+        };
+    }
+
     /// True when the last `true` from `observe` came from the quiet-layout rule.
     pub fn animating(&self) -> bool {
         self.animating
@@ -95,10 +114,10 @@ pub struct Settled {
     pub animating: bool,
 }
 
-/// Waits on the window's frame ticks until `IDLE_MS` of them in a row find no pending work, no
-/// failed render and no new pixels, or `QUIET_LAYOUT_MS` of them find no pending work and an
-/// unchanged layout, counted in ticks at the platform's refresh rate. A spent `budget` or a
-/// closed window yields `settled: false`.
+/// Waits on the window's frame ticks until `IDLE_MS` (`INACTIVE_IDLE_MS` while the window is
+/// inactive) of them in a row find no pending work, no failed render and no new pixels, or
+/// `QUIET_LAYOUT_MS` of them find no pending work and an unchanged layout, counted in ticks at
+/// the platform's refresh rate. A spent `budget` or a closed window yields `settled: false`.
 pub async fn settle(
     platform: &PilotPlatform,
     window: &PilotWindow,
@@ -148,6 +167,8 @@ pub async fn settle(
         };
         let layout_same = current == previous;
         previous = current;
+        // GPUI throttles an inactive window's frames, so its pixels need a longer quiet run.
+        tracker.set_inactive(!window.active());
         if tracker.observe(drawn, idle, layout_same) {
             return outcome(true, seen, tracker.animating());
         }
@@ -243,6 +264,21 @@ mod tests {
         assert_eq!(at(120), (4, 20));
         assert_eq!(at(144), (5, 24));
         assert_eq!(at(240), (8, 39));
+    }
+
+    #[test]
+    fn an_inactive_window_needs_two_throttled_intervals_of_quiet() {
+        use super::{INACTIVE_IDLE_MS, ticks_for};
+        assert_eq!(ticks_for(INACTIVE_IDLE_MS, 60), 5);
+        let mut tracker = SettleTracker::new(Some(1), 60);
+        tracker.set_inactive(true);
+        let settled: Vec<bool> = (0..5).map(|_| tracker.observe(None, true, false)).collect();
+        assert_eq!(settled, [false, false, false, false, true]);
+        let mut back = SettleTracker::new(Some(1), 60);
+        back.set_inactive(true);
+        back.set_inactive(false);
+        assert!(!back.observe(None, true, false));
+        assert!(back.observe(None, true, false));
     }
 
     #[test]

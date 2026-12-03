@@ -705,6 +705,29 @@ fn drop_is_unsupported_in_session_mode_and_points_at_headless() {
 }
 
 #[test]
+fn compose_is_unsupported_in_session_mode_and_points_at_headless() {
+    if !session_tests() {
+        return;
+    }
+    let (mut agent, _) = Agent::start(PROTOCOL_VERSION);
+    agent.wait_state("opened");
+    let error = agent.err(Request::Compose {
+        text: Some("ni".into()),
+        end: None,
+        target: None,
+        timeout_ms: 0,
+        settle_ms: 0,
+    });
+    assert_eq!(error.code, ErrorCode::Unsupported);
+    assert!(
+        error.message.starts_with("compose is headless only"),
+        "{}",
+        error.message
+    );
+    assert_eq!(agent.ok(Request::Close), Reply::Closed);
+}
+
+#[test]
 fn ctrl_scroll_reaches_the_app_with_its_modifier() {
     if !session_tests() {
         return;

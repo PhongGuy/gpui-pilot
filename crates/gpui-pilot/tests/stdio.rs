@@ -6,7 +6,7 @@ use common::{Pilot, text};
 use serde_json::json;
 
 #[tokio::test]
-async fn lists_the_seventeen_tools_with_read_only_hints() {
+async fn lists_the_eighteen_tools_with_read_only_hints() {
     let pilot = Pilot::start(None).await;
     assert_eq!(
         pilot.tools().await,
@@ -14,6 +14,7 @@ async fn lists_the_seventeen_tools_with_read_only_hints() {
             "click",
             "clipboard",
             "close",
+            "compose",
             "dialog",
             "drag",
             "drop",

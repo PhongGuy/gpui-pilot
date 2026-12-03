@@ -15,7 +15,7 @@ pub mod stats;
 pub use stats::{BuildInfo, FrameReport, Recorder, Spread};
 
 /// The protocol revision both ends must agree on in `hello`.
-pub const PROTOCOL_VERSION: u32 = 15;
+pub const PROTOCOL_VERSION: u32 = 16;
 /// The first protocol whose hosts accept `a11y` on `frames_start`.
 pub const A11Y_FRAMES_VERSION: u32 = 12;
 
@@ -48,6 +48,9 @@ pub const HOLD_VERSION: u32 = 14;
 /// The first protocol whose hosts hold keys across calls (`Key.phase`); `HOLD_VERSION` is the
 /// drag button.
 pub const KEY_HOLD_VERSION: u32 = 15;
+
+/// The first protocol whose hosts accept `compose`, an input method's preedit and commit.
+pub const COMPOSE_VERSION: u32 = 16;
 
 /// What a client logs, and the server reports, in place of text typed with redaction.
 pub fn redacted(text: &str) -> String {
@@ -178,6 +181,19 @@ pub enum KeyPhase {
     Down,
     /// Release keys held by an earlier `Down`.
     Up,
+}
+
+/// How a `compose` call ends the composition (protocol 16).
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposeEnd {
+    /// Commit the preedit, or `text` when given, into the input.
+    Commit,
+    /// Clear the preedit and leave the input as it was.
+    Cancel,
+    /// Drop the preedit and mark the window inactive, as a compositor's focus loss does.
+    Deactivate,
 }
 
 #[non_exhaustive]
@@ -534,6 +550,17 @@ pub enum Request {
         timeout_ms: u64,
         settle_ms: u64,
     },
+    /// Drive the focused input's input handler as an input method does: set `text` as the
+    /// preedit, and end the composition with `end` (protocol 16).
+    Compose {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<ComposeEnd>,
+        target: Option<Target>,
+        timeout_ms: u64,
+        settle_ms: u64,
+    },
     /// Resize the window's content to `width` by `height` logical pixels without moving the
     /// pointer (protocol 11).
     Resize {
@@ -711,6 +738,16 @@ pub enum Reply {
         over: Node,
         hit: Node,
         dropped: bool,
+        settled: bool,
+    },
+    /// The composition after a `Compose`: whether one is open, its preedit as the input reads
+    /// it back, and whether the window is active.
+    Compose {
+        composing: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        marked: Option<String>,
+        masked: bool,
+        active: bool,
         settled: bool,
     },
     /// The size the window really has after a `Resize`.

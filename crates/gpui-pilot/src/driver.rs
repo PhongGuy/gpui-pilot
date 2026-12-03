@@ -6,16 +6,17 @@ use std::process::{Child, ExitStatus};
 use std::time::{Duration, Instant};
 
 use gpui_pilot_protocol::{
-    A11Y_FRAMES_VERSION, Answered, Appearance, DEFAULT_REFRESH_HZ, DRAG_BUTTON_VERSION,
-    DROP_VERSION, ErrorCode, HOLD_VERSION, KEY_HOLD_VERSION, LaunchParams, MODIFIERS_VERSION,
-    MouseButton, Outcome, PICK_FAIL_VERSION, PROTOCOL_VERSION, PickAnswer, PilotError,
-    REFRESH_RATES_HZ, RESIZE_VERSION, Reply, Request, Target,
+    A11Y_FRAMES_VERSION, Answered, Appearance, COMPOSE_VERSION, DEFAULT_REFRESH_HZ,
+    DRAG_BUTTON_VERSION, DROP_VERSION, ErrorCode, HOLD_VERSION, KEY_HOLD_VERSION, LaunchParams,
+    MODIFIERS_VERSION, MouseButton, Outcome, PICK_FAIL_VERSION, PROTOCOL_VERSION, PickAnswer,
+    PilotError, REFRESH_RATES_HZ, RESIZE_VERSION, Reply, Request, Target, redacted,
 };
 use gpui_pilot_session::SessionError;
 use gpui_pilot_session::sandbox;
 use serde_json::{Value, json};
 
 use crate::backend::BackendError;
+use crate::bound::cut;
 use crate::config::{Config, Mode, arg_binds};
 use crate::error::ToolError;
 use crate::launch::{
@@ -23,7 +24,7 @@ use crate::launch::{
     session_command, spawn_host, start_host,
 };
 use crate::params::{
-    CloseArgs, LaunchArgs, Network, ScreenshotArgs, TypeArgs, absolute, structured,
+    CloseArgs, ComposeArgs, LaunchArgs, Network, ScreenshotArgs, TypeArgs, absolute, structured,
 };
 use crate::redact::{scrub_error, typed_result};
 use crate::stage::Stage;
@@ -201,8 +202,9 @@ fn not_running() -> ToolError {
 /// predates: `modifiers` on `click` and `drag` need a protocol 8 host, and a non-left `button`
 /// on `drag` a protocol 9 one, `drop` a protocol 10 one, `resize` a protocol 11 one, `a11y`
 /// on `frames` a protocol 12 one, `fail` on `pick_file` a protocol 13 one, a held or
-/// continued drag a protocol 14 one and a held or released `key` a protocol 15 one; an older
-/// host would close the connection on them or refuse them as unreadable.
+/// continued drag a protocol 14 one, a held or released `key` a protocol 15 one and `compose`
+/// a protocol 16 one; an older host would close the connection on them or refuse them as
+/// unreadable.
 fn refuse_unsupported(request: &Request, host_version: u32) -> Result<(), ToolError> {
     if matches!(
         request,
@@ -216,6 +218,15 @@ fn refuse_unsupported(request: &Request, host_version: u32) -> Result<(), ToolEr
             ErrorCode::Unsupported,
             format!(
                 "`fail` on pick_file needs a host built from v0.10.0 or later; \
+                 this host speaks protocol {host_version}"
+            ),
+        ));
+    }
+    if matches!(request, Request::Compose { .. }) && host_version < COMPOSE_VERSION {
+        return Err(ToolError::new(
+            ErrorCode::Unsupported,
+            format!(
+                "compose needs a host built from v0.14.0 or later; \
                  this host speaks protocol {host_version}"
             ),
         ));
@@ -765,6 +776,41 @@ impl Driver {
         }
     }
 
+    /// Forwards a `compose` and reports its reply with `marked` bounded as a node value. As
+    /// in `type_text`, `args.redact` or a masked input puts `<redacted N chars>` in place of
+    /// the text and the preedit, and keeps the text remembered for scrubbing.
+    pub fn compose(&mut self, args: ComposeArgs) -> Result<Value, ToolError> {
+        let budget = Duration::from_millis(args.timeout_ms.saturating_add(args.settle_ms));
+        let (text, redact) = (args.text.clone(), args.redact);
+        // Remembered before sending, since an error cannot say whether the input was masked.
+        let known = text.as_ref().is_some_and(|t| self.secrets.contains(t));
+        if let Some(text) = &text {
+            self.remember(text);
+        }
+        let reply = match self.call(args.request(), budget) {
+            Ok(reply) => reply,
+            Err(error) => match (&text, redact) {
+                (Some(text), true) => return Err(scrub_error(error, text)),
+                _ => return Err(error),
+            },
+        };
+        let mut result = structured(&reply);
+        if redact || matches!(reply, Reply::Compose { masked: true, .. }) {
+            if let Some(text) = &text {
+                result["redacted"] = json!(redacted(text));
+            }
+            if let Some(Value::String(marked)) = result.get("marked") {
+                result["marked"] = json!(redacted(marked));
+            }
+        } else if let Some(text) = text.filter(|_| !known) {
+            self.secrets.retain(|s| *s != text);
+        }
+        if let Value::Object(fields) = &mut result {
+            cut(fields, "marked");
+        }
+        Ok(result)
+    }
+
     /// Sends a long headless `type` as `TYPE_CHUNK_CHARS` pieces, each with its own reply
     /// deadline. The focusing click rides the first piece and only the last one settles, so a
     /// text of one chunk or less is a single plain call. A failure reports a lower bound on
@@ -989,8 +1035,8 @@ mod tests {
     use crate::launch::ProcessGroup;
     use crate::launch::tests::short_temp;
     use gpui_pilot_protocol::{
-        A11Y_FRAMES_VERSION, HOLD_VERSION, KeyPhase, MIN_HOST_VERSION, Modifier, PICK_FAIL_VERSION,
-        PickAnswer, Request,
+        A11Y_FRAMES_VERSION, COMPOSE_VERSION, HOLD_VERSION, KeyPhase, MIN_HOST_VERSION, Modifier,
+        PICK_FAIL_VERSION, PickAnswer, Request,
     };
     use serde_json::json;
     use std::os::unix::process::CommandExt;
@@ -1952,5 +1998,117 @@ mod tests {
             assert!(refuse_unsupported(&key(Some(phase)), KEY_HOLD_VERSION).is_ok());
         }
         assert!(refuse_unsupported(&key(None), MIN_HOST_VERSION).is_ok());
+    }
+
+    #[test]
+    fn compose_is_refused_for_a_host_before_protocol_sixteen() {
+        let compose = Request::Compose {
+            text: Some("ni".into()),
+            end: None,
+            target: None,
+            timeout_ms: 0,
+            settle_ms: 0,
+        };
+        let error = refuse_unsupported(&compose, COMPOSE_VERSION - 1).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Unsupported);
+        assert!(
+            error.error.message.contains("v0.14.0") && error.error.message.contains("protocol 15"),
+            "{}",
+            error.error.message
+        );
+        assert!(refuse_unsupported(&compose, COMPOSE_VERSION).is_ok());
+    }
+
+    /// A fake host answering every `compose` with its own text as the open preedit; a text
+    /// starting `pw` reads as typed into a masked input, so no `marked` comes back.
+    fn echoing_compose_host() -> impl FnOnce(std::os::unix::net::UnixStream) + Send + 'static {
+        use gpui_pilot_protocol::{BackendFrame, ClientFrame, read_line, write_line};
+        move |stream| {
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            while let Ok(Some(frame)) = read_line::<ClientFrame>(&mut reader) {
+                let Request::Compose { text, .. } = frame.request else {
+                    return;
+                };
+                let masked = text.as_deref().is_some_and(|t| t.starts_with("pw"));
+                let reply = Reply::Compose {
+                    composing: true,
+                    marked: if masked { None } else { text },
+                    masked,
+                    active: true,
+                    settled: true,
+                };
+                write_line(
+                    &mut writer,
+                    &BackendFrame::new(frame.id, Outcome::Ok(reply)),
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn compose_bounds_its_marked_text_and_remembers_a_redacted_one() {
+        let (mut driver, _root) = fixture(None);
+        let project = driver.root.clone();
+        hold_in(
+            &mut driver,
+            "/usr/bin/sleep",
+            &["60"],
+            Mode::Headless,
+            project,
+            echoing_compose_host(),
+        );
+        let compose = |value: Value| serde_json::from_value::<ComposeArgs>(value).unwrap();
+        let long = driver
+            .compose(compose(json!({"text": "a".repeat(2500)})))
+            .unwrap();
+        assert_eq!(long["marked_chars"], json!(2500));
+        assert_eq!(long["marked"].as_str().unwrap().chars().count(), 801);
+        assert!(driver.secrets().is_empty());
+        let secret = driver
+            .compose(compose(json!({"text": "hunter22", "redact": true})))
+            .unwrap();
+        assert_eq!(secret["redacted"], json!("<redacted 8 chars>"));
+        assert_eq!(secret["marked"], json!("<redacted 8 chars>"));
+        assert_eq!(driver.secrets(), ["hunter22".to_string()]);
+        driver.close(false).unwrap();
+    }
+
+    #[test]
+    fn a_masked_compose_is_redacted_and_remembered_without_redact() {
+        let (mut driver, _root) = fixture(None);
+        let project = driver.root.clone();
+        hold_in(
+            &mut driver,
+            "/usr/bin/sleep",
+            &["60"],
+            Mode::Headless,
+            project,
+            echoing_compose_host(),
+        );
+        let compose = |value: Value| serde_json::from_value::<ComposeArgs>(value).unwrap();
+        let plain = driver
+            .compose(compose(json!({"text": "plainword"})))
+            .unwrap();
+        assert!(plain.get("redacted").is_none(), "{plain}");
+        assert!(
+            driver.secrets().is_empty(),
+            "an unmasked, unredacted text is forgotten"
+        );
+        let masked = driver
+            .compose(compose(json!({"text": "pwsecret"})))
+            .unwrap();
+        assert_eq!(masked["masked"], json!(true), "{masked}");
+        assert_eq!(masked["redacted"], json!("<redacted 8 chars>"), "{masked}");
+        assert!(masked.get("marked").is_none(), "{masked}");
+        let mut later = json!({"name": "pwsecret"});
+        crate::redact::scrub_value(&mut later, driver.secrets());
+        assert_eq!(
+            later["name"],
+            json!("<redacted 8 chars>"),
+            "a later reply is scrubbed"
+        );
+        driver.close(false).unwrap();
     }
 }

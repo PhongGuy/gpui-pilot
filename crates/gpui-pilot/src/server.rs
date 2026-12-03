@@ -1,4 +1,4 @@
-//! `PilotServer`: the seventeen MCP tools, each run against the one `Driver` on its own thread.
+//! `PilotServer`: the eighteen MCP tools, each run against the one `Driver` on its own thread.
 
 use std::time::Duration;
 
@@ -17,9 +17,9 @@ use crate::driver::Driver;
 use crate::driver_thread::DriverThread;
 use crate::error::ToolError;
 use crate::params::{
-    ClickArgs, ClipboardArgs, CloseArgs, CloseMode, DialogArgs, DragArgs, DropArgs, FramesArgs,
-    HoverArgs, KeyArgs, LaunchArgs, PickFileArgs, ResizeArgs, ScreenshotArgs, ScrollArgs, TreeArgs,
-    TypeArgs, ValueSlice, WaitArgs, structured,
+    ClickArgs, ClipboardArgs, CloseArgs, CloseMode, ComposeArgs, DialogArgs, DragArgs, DropArgs,
+    FramesArgs, HoverArgs, KeyArgs, LaunchArgs, PickFileArgs, ResizeArgs, ScreenshotArgs,
+    ScrollArgs, TreeArgs, TypeArgs, ValueSlice, WaitArgs, structured,
 };
 use crate::redact::{scrub_tool_error, scrub_value};
 use crate::summary::summary;
@@ -227,6 +227,19 @@ impl PilotServer {
     ) -> Result<CallToolResult, ErrorData> {
         self.run("type", move |driver| {
             driver.type_text(args).map(Done::value)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Drive the focused input as a desktop input method does (headless only; session mode answers Unsupported; needs a host built from v0.14.0 or later, an older host is refused with Unsupported). `text` sets it as the preedit, the marked, uncommitted text a CJK or dead-key input method shows; a later call with `text` replaces it. `end` ends the composition: `commit` commits `text` when given, else the preedit; `cancel` clears the preedit and leaves the input as it was; `deactivate` drops the preedit and marks the window inactive, as when the compositor moves focus to another window. `target` clicks an element first to focus it and goes only with `text`. While a composition is open, a click or drag press ends it first (the input keeps the preedit as text, as on Wayland) and a targeted `type` does too through its click, while `key`, `type` without a target and `drop` are refused until compose ends it. An inactive window becomes active again on the next press, key, `type` or `compose`. The reply says whether a composition is open (`composing`), its preedit as the input reads it (`marked`), whether the input is masked (`masked`) and whether the window is active (`active`). Text sent with `redact: true` or composed into a masked or password input is reported only as `<redacted N chars>`, as `type` does."
+    )]
+    async fn compose(
+        &self,
+        Parameters(args): Parameters<ComposeArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run("compose", move |driver| {
+            driver.compose(args).map(Done::value)
         })
         .await
     }

@@ -21,9 +21,9 @@ use gpui_kit::{
     App, Bounds, DragMoveEvent, ElementId, Entity, ExternalPaths, GlobalElementId,
     InspectorElementId, Interactivity, KeyDownEvent, KeyUpEvent, LayoutId, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, PathPromptOptions, Pixels,
-    PromptLevel, Role, ScrollDelta, ScrollEvent, TestSupportExt as _, UniformListScrollHandle,
-    Window, WindowAppearance, WindowDecorations, WindowHandle, WindowOptions, accesskit, canvas,
-    div, fill, point, px, rgb, size, uniform_list,
+    PromptLevel, Role, ScrollDelta, ScrollEvent, Subscription, TestSupportExt as _,
+    UniformListScrollHandle, Window, WindowAppearance, WindowDecorations, WindowHandle,
+    WindowOptions, accesskit, canvas, div, fill, point, px, rgb, size, uniform_list,
 };
 
 gpui_kit::actions!(pilot_demo, [Pick]);
@@ -271,6 +271,17 @@ pub struct DemoView {
     secret_notes: Entity<TextareaState>,
     notes_form: bool,
     notes_seed: Option<usize>,
+    /// On `--compose`, the window shows only the `compose` textarea, an `Elsewhere` button and
+    /// a `compose-probe` button labelled `compose_line`.
+    compose: bool,
+    compose_text: Entity<TextareaState>,
+    /// Key-downs the compose fixture saw, so a commit sent as text shows no key.
+    pub compose_keys: u32,
+    /// What the activation observer last saw: the window's active state and a live mark.
+    compose_seen: Option<(bool, bool)>,
+    /// Whether the textarea was composing when `Elsewhere` was pressed.
+    compose_press: Option<bool>,
+    _activation: Subscription,
 }
 
 /// The drag payload: dropping it on the `dropzone` button counts one drop.
@@ -350,6 +361,14 @@ fn modifier_names(modifiers: Modifiers) -> String {
 
 impl DemoView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let compose_text = cx.new(|cx| TextareaState::new(window, cx));
+        let activation = cx.observe_window_activation(window, |view: &mut Self, window, cx| {
+            view.compose_seen = Some((
+                window.is_window_active(),
+                view.compose_text.read(cx).is_composing(),
+            ));
+            cx.notify();
+        });
         Self {
             clicks: 0,
             name: cx.new(|cx| InputState::new(window, cx)),
@@ -424,6 +443,12 @@ impl DemoView {
             secret_notes: cx.new(|cx| TextareaState::new(window, cx)),
             notes_form: false,
             notes_seed: None,
+            compose: false,
+            compose_text,
+            compose_keys: 0,
+            compose_seen: None,
+            compose_press: None,
+            _activation: activation,
             env: cx.new(|cx| {
                 SelectState::new(
                     vec![EnvItem("dev".into()), EnvItem("prod".into())],
@@ -454,7 +479,7 @@ impl DemoView {
     }
 
     /// Applies the `--list`, `--popover`, `--board`, `--board-autopan`, `--board-autopan-now`,
-    /// `--context-menu` and `--secret` flags and the `--dir <path>`, `--fetch <url>`,
+    /// `--context-menu`, `--compose` and `--secret` flags and the `--dir <path>`, `--fetch <url>`,
     /// `--board-shapes <n>`, `--render-delay-ms <n>`, `--late-paint-ms <n>`, `--ticker-ms <n>`,
     /// `--ticker-heavy <n>` and `--notes-bytes <n>` pairs from `args`;
     /// unknown args are ignored.
@@ -479,6 +504,9 @@ impl DemoView {
         }
         if args.iter().any(|arg| arg == "--secret") {
             self.secret_form = true;
+        }
+        if args.iter().any(|arg| arg == "--compose") {
+            self.compose = true;
         }
         if args.iter().any(|arg| arg == "--context-menu") {
             self.context_menu = true;
@@ -992,6 +1020,9 @@ impl Render for DemoView {
         }
         if self.board {
             return self.board_fixture(window, cx).into_any_element();
+        }
+        if self.compose {
+            return self.compose_fixture(cx).into_any_element();
         }
         if self.notes_form {
             return self.notes_fixture(window, cx).into_any_element();
@@ -1666,6 +1697,64 @@ impl DemoView {
             )
     }
 
+    /// The `--compose` layout: a textarea to compose into, a button that takes focus from it,
+    /// and a probe labelled with what the fixture saw.
+    fn compose_fixture(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .capture_key_down(cx.listener(|view: &mut Self, _: &KeyDownEvent, _, cx| {
+                view.compose_keys += 1;
+                cx.notify();
+            }))
+            .child(
+                div().id("compose").test_support().child(
+                    Textarea::new(&self.compose_text)
+                        .accessibility_id("compose")
+                        .h(px(120.)),
+                ),
+            )
+            .child(
+                div()
+                    .capture_any_mouse_down(cx.listener(
+                        |view: &mut Self, _: &MouseDownEvent, _, cx| {
+                            view.compose_press = Some(view.compose_text.read(cx).is_composing());
+                            cx.notify();
+                        },
+                    ))
+                    .child(Button::new("compose-other").label("Elsewhere")),
+            )
+            .child(
+                Button::new("compose-probe")
+                    .accessibility_id("compose-probe")
+                    .label(self.compose_line(cx)),
+            )
+    }
+
+    /// The compose fixture's state as one line:
+    /// `compose text=".." marked=.. keys=.. seen=.. press=..`.
+    pub fn compose_line(&self, cx: &App) -> String {
+        let state = self.compose_text.read(cx);
+        let seen = match self.compose_seen {
+            None => "none".to_string(),
+            Some((active, mark)) => format!(
+                "{}{}",
+                if active { "active" } else { "inactive" },
+                if mark { "+mark" } else { "" }
+            ),
+        };
+        let press = match self.compose_press {
+            None => "none",
+            Some(true) => "mark",
+            Some(false) => "clean",
+        };
+        format!(
+            "compose text={:?} marked={} keys={} seen={seen} press={press}",
+            state.value().as_ref(),
+            state.is_composing(),
+            self.compose_keys,
+        )
+    }
+
     /// A click-opened kit popover whose content (a button and an observed div) is drawn over
     /// the observed `under-*` rows laid out below its trigger.
     fn popover_fixture(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1788,7 +1877,8 @@ impl gpui_pilot_host::PilotApp for Demo {
     /// `--guard-close`, applies `--dir`, `--fetch`, `--render-delay-ms` and `--late-paint-ms`,
     /// shows data reuse on `--show-data` and the appearance on `--show-appearance`, shows only
     /// the long list on `--list`, only the popover fixture on `--popover`, only the context menu
-    /// fixture on `--context-menu`, and the canvas fixture on `--board`.
+    /// fixture on `--context-menu`, only the compose fixture on `--compose`, and the canvas
+    /// fixture on `--board`.
     fn open(&self, launch: &gpui_pilot_host::Launch, cx: &mut App) -> anyhow::Result<()> {
         let (handle, demo) = open(cx)?;
         if launch.args.iter().any(|arg| arg == "--guard-close") {

@@ -103,6 +103,18 @@ pub(crate) fn summary(tool: &str, value: &Value) -> String {
             Some(placeholder) => format!("typed {placeholder}"),
             None => "done".to_owned(),
         },
+        "compose" => {
+            let state = match (value["composing"].as_bool(), value["marked"].as_str()) {
+                (Some(true), Some(marked)) => format!("composing {}", quoted(marked)),
+                (Some(true), None) => "composing (masked)".to_owned(),
+                _ => "done".to_owned(),
+            };
+            if value["active"] == Value::Bool(false) {
+                format!("{state}, window inactive")
+            } else {
+                state
+            }
+        }
         "key" => match value["held"].as_array().filter(|held| !held.is_empty()) {
             Some(held) => {
                 let names: Vec<&str> = held.iter().filter_map(Value::as_str).collect();
@@ -805,6 +817,25 @@ mod tests {
         assert_eq!(
             summary("drag", &step),
             r#"drag: dragged ["chip"] Button "Chip" to ["dropzone"] Button "Drop here" (this step from ["mid"]), button held; settled"#
+        );
+    }
+
+    #[test]
+    fn compose_names_the_preedit_and_an_inactive_window() {
+        let open = json!({"composing": true, "marked": "ni", "masked": false, "active": true, "settled": true});
+        assert_eq!(
+            summary("compose", &open),
+            r#"compose: composing "ni"; settled"#
+        );
+        let masked = json!({"composing": true, "masked": true, "active": true, "settled": true});
+        assert_eq!(
+            summary("compose", &masked),
+            "compose: composing (masked); settled"
+        );
+        let gone = json!({"composing": false, "masked": false, "active": false, "settled": true});
+        assert_eq!(
+            summary("compose", &gone),
+            "compose: done, window inactive; settled"
         );
     }
 }

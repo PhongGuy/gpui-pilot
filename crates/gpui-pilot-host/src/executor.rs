@@ -13,9 +13,9 @@ use gpui_kit::{
     KeyUpEvent, Keystroke, Modifiers, Pixels, PlatformInput, Point, PromptLevel, Window, point, px,
 };
 use gpui_pilot_protocol::{
-    Answered, BuildInfo, DialogInfo, DialogLevel, ErrorCode, KeyPhase, Modifier, MouseButton, Node,
-    Outcome, PickAnswer, PilotError, PromptInfo, PromptKind, Recorder, Rect, Reply, Request,
-    Target, WaitUntil, Wheel, WindowInfo, hover_wait_ms,
+    Answered, BuildInfo, ComposeEnd, DialogInfo, DialogLevel, ErrorCode, KeyPhase, Modifier,
+    MouseButton, Node, Outcome, PickAnswer, PilotError, PromptInfo, PromptKind, Recorder, Rect,
+    Reply, Request, Target, WaitUntil, Wheel, WindowInfo, hover_wait_ms,
 };
 use image::{ImageFormat, imageops};
 
@@ -42,6 +42,9 @@ pub struct Pilot {
     held: RefCell<Option<Held>>,
     /// Keys left down by `key` with `hold`, in press order, each a bare key with no modifiers.
     keys_held: RefCell<Vec<Keystroke>>,
+    /// The preedit this host set and has not ended: a text-less commit commits it, since a
+    /// masked input reads its preedit back as mask characters.
+    composing: RefCell<Option<String>>,
 }
 
 /// A held drag: its button, the element it started on, where the pointer rests, and the
@@ -56,6 +59,9 @@ struct Held {
 
 const HELD: &str = "a button is held; release it with drag";
 const KEYS_HELD: &str = "keys are held; release them with key";
+const COMPOSITION_OPEN: &str = "a composition is open; end it with compose";
+const NOTHING_COMPOSING: &str = "nothing is composing; start one with text";
+const NOTHING_FOCUSED: &str = "nothing focused takes text; click an input first";
 
 type Handled<T> = Result<T, PilotError>;
 
@@ -65,6 +71,7 @@ impl Pilot {
             platform,
             held: RefCell::new(None),
             keys_held: RefCell::new(Vec::new()),
+            composing: RefCell::new(None),
         }
     }
 
@@ -104,13 +111,17 @@ impl Pilot {
                     }
                     | Request::Drag { .. }
                     | Request::CloseWindow { .. }
+                    | Request::Compose { .. }
             )
         {
             return Err(PilotError::new(ErrorCode::InvalidArgument, HELD));
         }
         // Typed text and a file drop would arrive with the held keys' modifiers.
         if !self.keys_held.borrow().is_empty()
-            && matches!(request, Request::Type { .. } | Request::Drop { .. })
+            && matches!(
+                request,
+                Request::Type { .. } | Request::Drop { .. } | Request::Compose { .. }
+            )
         {
             return Err(PilotError::new(ErrorCode::InvalidArgument, KEYS_HELD));
         }
@@ -133,6 +144,7 @@ impl Pilot {
                 | Request::Hover { .. }
                 | Request::Drag { .. }
                 | Request::Drop { .. }
+                | Request::Compose { .. }
         ) && let Some(dialog) = window.pending_dialog()
         {
             return Err(PilotError::new(
@@ -142,6 +154,40 @@ impl Pilot {
                     dialog.message
                 ),
             ));
+        }
+        // An open composition ends on a pointer press, as the Wayland client unmarks before
+        // one; keys and untargeted text would land inside the preedit, so they are refused.
+        if self.composing.borrow().is_some() {
+            if matches!(
+                request,
+                Request::Key { .. } | Request::Type { target: None, .. } | Request::Drop { .. }
+            ) {
+                return Err(PilotError::new(
+                    ErrorCode::InvalidArgument,
+                    COMPOSITION_OPEN,
+                ));
+            }
+            if matches!(
+                request,
+                Request::Click { .. }
+                    | Request::Drag { .. }
+                    | Request::Type {
+                        target: Some(_),
+                        ..
+                    }
+            ) {
+                self.end_for_press(&window);
+            }
+        }
+        // A press or a key gives a deactivated window its keyboard focus back; nothing else does.
+        if matches!(
+            request,
+            Request::Click { .. }
+                | Request::Drag { .. }
+                | Request::Type { .. }
+                | Request::Key { .. }
+        ) {
+            self.reactivate(&window);
         }
         match request {
             Request::Click {
@@ -629,8 +675,167 @@ impl Pilot {
                     BuildInfo::new(env!("GPUI_PILOT_HOST_OPT_LEVEL"), cfg!(debug_assertions));
                 Ok(Reply::Frames(recorder.finish(Instant::now(), Some(build))))
             }
+            Request::Compose {
+                text,
+                end,
+                target,
+                timeout_ms,
+                settle_ms,
+            } => {
+                check_compose_arguments(text.as_deref(), end, target.as_ref())?;
+                // An end needs something to end: refuse it by host state before any input.
+                let idle = self.composing.borrow().is_none();
+                if idle && text.is_none() && end.is_some() {
+                    return Err(PilotError::new(
+                        ErrorCode::InvalidArgument,
+                        NOTHING_COMPOSING,
+                    ));
+                }
+                let (masked, marked) = self
+                    .compose(&window, cx, text, end, target.as_ref(), timeout_ms)
+                    .await?;
+                let settled = self.settle(&window, cx, settle_ms).await;
+                let active = on_window(&window, cx, |window, _| Ok(window.is_window_active()))?;
+                let composing = self.composing.borrow().is_some();
+                let marked = marked.filter(|_| !masked);
+                Ok(Reply::Compose {
+                    composing,
+                    marked,
+                    masked,
+                    active,
+                    settled,
+                })
+            }
             other => Err(unsupported(format!("request {other:?}"))),
         }
+    }
+
+    /// Gives the window keyboard focus back if `deactivate` took it, as the compositor does
+    /// when the user returns to the window.
+    fn reactivate(&self, window: &PilotWindow) {
+        if !window.active() {
+            window.set_active(true);
+        }
+    }
+
+    /// Ends the composition for a pointer press, as the Wayland client unmarks before one:
+    /// the preedit stays as text and the host forgets it.
+    fn end_for_press(&self, window: &PilotWindow) {
+        self.composing.borrow_mut().take();
+        window.with_input_handler(|handler| handler.unmark_text());
+    }
+
+    /// Runs one `compose` step through the focused input's handler, outside any update, and
+    /// checks what the input reads back; returns whether the focused input is masked and
+    /// the preedit it reads back.
+    async fn compose(
+        &self,
+        window: &PilotWindow,
+        cx: &mut AsyncApp,
+        text: Option<String>,
+        end: Option<ComposeEnd>,
+        target: Option<&Target>,
+        timeout_ms: u64,
+    ) -> Handled<(bool, Option<String>)> {
+        self.reactivate(window);
+        if let Some(target) = target {
+            self.end_for_press(window);
+            let left = gpui_kit::MouseButton::Left;
+            self.act(window, cx, target, timeout_ms, true, |window, cx, a| {
+                dispatch_events(
+                    window,
+                    cx,
+                    click_events(a.at, left, 1, Default::default(), Default::default()),
+                );
+            })
+            .await?;
+        }
+        // A tick makes GPUI install the focused element's handler.
+        window.tick();
+        if window.with_input_handler(|_| ()).is_none() {
+            return Err(PilotError::new(ErrorCode::InvalidArgument, NOTHING_FOCUSED));
+        }
+        let masked = focus_masked(window, cx)?;
+        let handler = |f: &mut dyn FnMut(&mut gpui_kit::PlatformInputHandler)| {
+            window
+                .with_input_handler(f)
+                .ok_or_else(|| PilotError::new(ErrorCode::InvalidArgument, NOTHING_FOCUSED))
+        };
+        let preedit = match end {
+            None => {
+                let text = text.unwrap_or_default();
+                handler(&mut |h| h.replace_and_mark_text_in_range(None, &text, None))?;
+                Some(text)
+            }
+            Some(ComposeEnd::Commit) => {
+                let Some(commit) = text.or_else(|| self.composing.borrow().clone()) else {
+                    return Err(PilotError::new(
+                        ErrorCode::InvalidArgument,
+                        NOTHING_COMPOSING,
+                    ));
+                };
+                // The Wayland client sends a one-byte commit as a key press, longer ones
+                // through the handler.
+                if commit.len() == 1 {
+                    let keystroke = Keystroke {
+                        modifiers: Modifiers::default(),
+                        key: commit.clone(),
+                        key_char: Some(commit),
+                    };
+                    on_window(window, cx, |window, cx| {
+                        window.dispatch_keystroke(keystroke, cx);
+                        Ok(())
+                    })?;
+                } else {
+                    handler(&mut |h| h.replace_text_in_range(None, &commit))?;
+                }
+                None
+            }
+            Some(ComposeEnd::Cancel | ComposeEnd::Deactivate) => {
+                handler(&mut |h| {
+                    if let Some(range) = h.marked_text_range() {
+                        h.replace_text_in_range(Some(range), "");
+                    }
+                })?;
+                None
+            }
+            Some(other) => return Err(unsupported(format!("compose end {other:?}"))),
+        };
+        let read = window.with_input_handler(|h| {
+            let range = h.marked_text_range();
+            let text = range
+                .clone()
+                .and_then(|range| h.text_for_range(range, &mut None));
+            (range, text)
+        });
+        let (marked, read) = read.unwrap_or_default();
+        match (&preedit, marked) {
+            (Some(_), None) => {
+                *self.composing.borrow_mut() = None;
+                return Err(PilotError::new(
+                    ErrorCode::Internal,
+                    "the preedit was set but no marked range was read back",
+                ));
+            }
+            (None, Some(range)) => {
+                return Err(PilotError::new(
+                    ErrorCode::Internal,
+                    format!("the {} left a marked range {range:?}", end_word(end)),
+                ));
+            }
+            _ => {}
+        }
+        *self.composing.borrow_mut() = preedit;
+        if end == Some(ComposeEnd::Deactivate) {
+            window.set_active(false);
+            if on_window(window, cx, |window, _| Ok(window.is_window_active()))? {
+                return Err(PilotError::new(
+                    ErrorCode::Internal,
+                    "deactivate left the window active",
+                ));
+            }
+        }
+        Ok((masked, read))
     }
 
     /// Runs GPUI's close path for the main window (its `on_close` callback), which removes it.
@@ -957,6 +1162,41 @@ impl Pilot {
             h: shot.height(),
             scale,
         })
+    }
+}
+
+/// Refuses a `compose` whose arguments cannot describe one input-method step: a preedit or
+/// commit needs non-empty text, cancel and deactivate take none, and `target` focuses only
+/// for text, since its click would end the composition an end without text acts on.
+fn check_compose_arguments(
+    text: Option<&str>,
+    end: Option<ComposeEnd>,
+    target: Option<&Target>,
+) -> Handled<()> {
+    let refuse = |message: &str| Err(PilotError::new(ErrorCode::InvalidArgument, message));
+    if text.is_none() && end.is_none() {
+        return refuse("compose needs text, end, or both");
+    }
+    if text == Some("") {
+        return refuse("compose text must not be empty; use end cancel to clear a preedit");
+    }
+    if text.is_some() && matches!(end, Some(ComposeEnd::Cancel | ComposeEnd::Deactivate)) {
+        return refuse("text goes only with a preedit or a commit, not with cancel or deactivate");
+    }
+    if target.is_some() && text.is_none() {
+        return refuse("target goes only with text: its click would end the composition");
+    }
+    Ok(())
+}
+
+/// The word the `compose` tool uses for an end, for messages.
+fn end_word(end: Option<ComposeEnd>) -> &'static str {
+    match end {
+        None => "preedit",
+        Some(ComposeEnd::Commit) => "commit",
+        Some(ComposeEnd::Cancel) => "cancel",
+        Some(ComposeEnd::Deactivate) => "deactivate",
+        Some(_) => "end",
     }
 }
 
