@@ -683,9 +683,10 @@ impl Pilot {
                 settle_ms,
             } => {
                 check_compose_arguments(text.as_deref(), end, target.as_ref())?;
-                // An end needs something to end: refuse it by host state before any input.
+                // A commit or cancel needs something to end: refuse it by host state before
+                // any input. Deactivate is focus loss, which Wayland sends with or without one.
                 let idle = self.composing.borrow().is_none();
-                if idle && text.is_none() && end.is_some() {
+                if idle && text.is_none() && end.is_some() && end != Some(ComposeEnd::Deactivate) {
                     return Err(PilotError::new(
                         ErrorCode::InvalidArgument,
                         NOTHING_COMPOSING,
@@ -737,6 +738,17 @@ impl Pilot {
         target: Option<&Target>,
         timeout_ms: u64,
     ) -> Handled<(bool, Option<String>)> {
+        // With nothing composing, deactivate is the Wayland Leave alone: no input handler is
+        // needed, and an already inactive window gets no second focus loss.
+        if text.is_none()
+            && end == Some(ComposeEnd::Deactivate)
+            && self.composing.borrow().is_none()
+        {
+            if window.active() {
+                self.deactivate(window, cx)?;
+            }
+            return Ok((false, None));
+        }
         self.reactivate(window);
         if let Some(target) = target {
             self.end_for_press(window);
@@ -827,15 +839,21 @@ impl Pilot {
         }
         *self.composing.borrow_mut() = preedit;
         if end == Some(ComposeEnd::Deactivate) {
-            window.set_active(false);
-            if on_window(window, cx, |window, _| Ok(window.is_window_active()))? {
-                return Err(PilotError::new(
-                    ErrorCode::Internal,
-                    "deactivate left the window active",
-                ));
-            }
+            self.deactivate(window, cx)?;
         }
         Ok((masked, read))
+    }
+
+    /// Takes keyboard focus from the window, failing closed if the app takes it straight back.
+    fn deactivate(&self, window: &PilotWindow, cx: &mut AsyncApp) -> Handled<()> {
+        window.set_active(false);
+        if on_window(window, cx, |window, _| Ok(window.is_window_active()))? {
+            return Err(PilotError::new(
+                ErrorCode::Internal,
+                "deactivate left the window active",
+            ));
+        }
+        Ok(())
     }
 
     /// Runs GPUI's close path for the main window (its `on_close` callback), which removes it.

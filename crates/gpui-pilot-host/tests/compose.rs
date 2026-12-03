@@ -3,9 +3,12 @@
 
 mod common;
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use common::{Harness, first_frame, with_demo};
+use gpui_kit::AppContext as _;
 use gpui_pilot_host::{INACTIVE_IDLE_MS, Pilot, settle, ticks_for};
 use gpui_pilot_protocol::{
     ComposeEnd, ErrorCode, KeyPhase, MouseButton, Outcome, Reply, Request, Segment, Target,
@@ -364,7 +367,7 @@ fn deactivate_deletes_the_preedit_before_the_window_goes_inactive() {
 }
 
 #[test]
-fn an_idle_cancel_or_deactivate_is_refused_and_sends_nothing() {
+fn an_idle_cancel_or_commit_is_refused_and_sends_nothing() {
     let (refused, line, active) = with_demo(640., 400., 1.0, |mut h| async move {
         open_compose(&mut h).await;
         let pilot = Pilot::new(h.platform.clone());
@@ -373,11 +376,7 @@ fn an_idle_cancel_or_deactivate_is_refused_and_sends_nothing() {
             Outcome::Ok(_)
         ));
         let mut refused = Vec::new();
-        for end in [
-            ComposeEnd::Cancel,
-            ComposeEnd::Deactivate,
-            ComposeEnd::Commit,
-        ] {
+        for end in [ComposeEnd::Cancel, ComposeEnd::Commit] {
             match pilot
                 .handle(compose(None, Some(end), None), &mut h.cx)
                 .await
@@ -396,7 +395,84 @@ fn an_idle_cancel_or_deactivate_is_refused_and_sends_nothing() {
         line,
         r#"compose text="" marked=false keys=0 seen=active press=none"#
     );
-    assert!(active, "a refused deactivate leaves the window active");
+    assert!(active);
+}
+
+#[test]
+fn an_idle_deactivate_takes_focus_and_leaves_the_text() {
+    let (gone, line, keyed, line_keyed) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_compose(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let typed = pilot
+            .handle(typing("ab", Some(id("compose"))), &mut h.cx)
+            .await;
+        assert!(matches!(typed, Outcome::Ok(_)), "{typed:?}");
+        let deactivate = compose(None, Some(ComposeEnd::Deactivate), None);
+        let gone = composed(&pilot.handle(deactivate, &mut h.cx).await);
+        let line = probe(&h);
+        let key = Request::Key {
+            keys: "x".into(),
+            settle_ms: 200,
+            phase: None,
+        };
+        assert!(matches!(pilot.handle(key, &mut h.cx).await, Outcome::Ok(_)));
+        let keyed = is_active(&mut h);
+        (gone, line, keyed, probe(&h))
+    });
+    assert_eq!(gone, (false, None, false, false));
+    assert_eq!(
+        line,
+        r#"compose text="ab" marked=false keys=2 seen=inactive press=none"#
+    );
+    assert!(keyed, "a key gives the window focus back");
+    assert_eq!(
+        line_keyed,
+        r#"compose text="abx" marked=false keys=3 seen=active press=none"#
+    );
+}
+
+#[test]
+fn deactivate_needs_no_focused_input() {
+    let (gone, line, active) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_compose(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let deactivate = compose(None, Some(ComposeEnd::Deactivate), None);
+        let gone = composed(&pilot.handle(deactivate, &mut h.cx).await);
+        (gone, probe(&h), is_active(&mut h))
+    });
+    assert_eq!(gone, (false, None, false, false));
+    assert!(!active);
+    assert_eq!(
+        line,
+        r#"compose text="" marked=false keys=0 seen=inactive press=none"#
+    );
+}
+
+#[test]
+fn a_second_deactivate_fires_no_activation_callback() {
+    let (first, second, calls) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_compose(&mut h).await;
+        let calls = Rc::new(Cell::new(0u32));
+        let counter = calls.clone();
+        let demo = h.demo.clone();
+        h.cx.update_window(h.window.into(), |_, window, cx| {
+            demo.update(cx, |_, cx| {
+                cx.observe_window_activation(window, move |_, _, _| {
+                    counter.set(counter.get() + 1);
+                })
+                .detach();
+            });
+        })
+        .expect("the demo window is open");
+        let pilot = Pilot::new(h.platform.clone());
+        let deactivate = compose(None, Some(ComposeEnd::Deactivate), None);
+        let first = composed(&pilot.handle(deactivate.clone(), &mut h.cx).await);
+        let second = composed(&pilot.handle(deactivate, &mut h.cx).await);
+        (first, second, calls.get())
+    });
+    assert_eq!(first, (false, None, false, false));
+    assert_eq!(second, (false, None, false, false));
+    assert_eq!(calls, 1, "an inactive window lost focus a second time");
 }
 
 #[test]
@@ -436,7 +512,7 @@ fn refusal(outcome: &Outcome) -> (ErrorCode, String) {
 }
 
 #[test]
-fn compose_refuses_bad_arguments_and_an_idle_end_before_any_input() {
+fn compose_refuses_bad_arguments_and_an_idle_commit_or_cancel_before_any_input() {
     let (nothing, codes, line) = with_demo(640., 400., 1.0, |mut h| async move {
         open_compose(&mut h).await;
         let pilot = Pilot::new(h.platform.clone());
@@ -459,7 +535,6 @@ fn compose_refuses_bad_arguments_and_an_idle_end_before_any_input() {
             compose(None, Some(ComposeEnd::Cancel), Some(id("compose"))),
             compose(None, Some(ComposeEnd::Commit), None),
             compose(None, Some(ComposeEnd::Cancel), None),
-            compose(None, Some(ComposeEnd::Deactivate), None),
         ] {
             codes.push(refusal(&pilot.handle(request, &mut h.cx).await));
         }
@@ -473,7 +548,7 @@ fn compose_refuses_bad_arguments_and_an_idle_end_before_any_input() {
         "{}",
         nothing.1
     );
-    assert_eq!(codes.len(), 9);
+    assert_eq!(codes.len(), 8);
     assert!(
         codes
             .iter()
