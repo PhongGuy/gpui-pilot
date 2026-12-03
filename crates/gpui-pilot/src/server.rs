@@ -7,7 +7,7 @@ use base64::engine::general_purpose::STANDARD;
 use gpui_pilot_protocol::hover_wait_ms;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig};
+use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use serde_json::Value;
 
@@ -424,7 +424,9 @@ impl PilotServer {
 #[tool_handler]
 impl ServerHandler for PilotServer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
+            Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")),
+        )
     }
 }
 
@@ -432,6 +434,17 @@ impl ServerHandler for PilotServer {
 mod tests {
     use super::*;
     use crate::params::WaitArgs;
+
+    #[test]
+    fn server_info_names_gpui_pilot_and_its_version() {
+        let temp = std::env::temp_dir();
+        let driver = Driver::new(temp.clone(), temp, crate::launch::Timeouts::default());
+        let (thread, _joined) = DriverThread::start(driver).unwrap();
+        let server = PilotServer::new(thread);
+        let info = server.get_info().server_info;
+        assert_eq!(info.name, "gpui-pilot");
+        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+    }
 
     fn big_node(value: &str) -> gpui_pilot_protocol::Node {
         let rect = gpui_pilot_protocol::Rect::new(0.0, 0.0, 1.0, 1.0);
