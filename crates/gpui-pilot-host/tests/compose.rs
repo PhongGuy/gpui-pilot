@@ -9,6 +9,7 @@ use common::{Harness, first_frame, with_demo};
 use gpui_pilot_host::{INACTIVE_IDLE_MS, Pilot, settle, ticks_for};
 use gpui_pilot_protocol::{
     ComposeEnd, ErrorCode, KeyPhase, MouseButton, Outcome, Reply, Request, Segment, Target,
+    WaitUntil,
 };
 
 async fn open_compose(h: &mut Harness) {
@@ -585,4 +586,268 @@ fn compose_is_refused_while_a_drag_holds_the_button() {
         "{}",
         refused.1
     );
+}
+
+#[test]
+fn a_click_elsewhere_commits_the_preedit_before_its_press() {
+    let (line, after) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_compose(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        composed(
+            &pilot
+                .handle(compose(Some("ni"), None, Some(id("compose"))), &mut h.cx)
+                .await,
+        );
+        assert!(matches!(
+            pilot.handle(click(id("compose-other")), &mut h.cx).await,
+            Outcome::Ok(_)
+        ));
+        let line = probe(&h);
+        let after = refusal(
+            &pilot
+                .handle(compose(None, Some(ComposeEnd::Cancel), None), &mut h.cx)
+                .await,
+        );
+        (line, after)
+    });
+    assert_eq!(
+        line,
+        r#"compose text="ni" marked=false keys=0 seen=active press=clean"#
+    );
+    assert!(
+        after.1.contains("nothing is composing"),
+        "the click ended it: {}",
+        after.1
+    );
+}
+
+#[test]
+fn a_click_that_misses_still_ends_the_composition() {
+    let (missed, line, after) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_compose(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        composed(
+            &pilot
+                .handle(compose(Some("ni"), None, Some(id("compose"))), &mut h.cx)
+                .await,
+        );
+        let miss = Request::Click {
+            target: id("nowhere"),
+            button: MouseButton::Left,
+            count: 1,
+            modifiers: Vec::new(),
+            timeout_ms: 0,
+            settle_ms: 0,
+        };
+        let missed = refusal(&pilot.handle(miss, &mut h.cx).await).0;
+        settled(&h).await;
+        let line = probe(&h);
+        let after = refusal(
+            &pilot
+                .handle(compose(None, Some(ComposeEnd::Cancel), None), &mut h.cx)
+                .await,
+        );
+        (missed, line, after)
+    });
+    assert_eq!(missed, ErrorCode::ElementNotFound);
+    assert_eq!(
+        line,
+        r#"compose text="ni" marked=false keys=0 seen=active press=none"#
+    );
+    assert!(after.1.contains("nothing is composing"), "{}", after.1);
+}
+
+#[test]
+fn keys_untargeted_type_and_drop_are_refused_while_composing() {
+    let (refused, line) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_compose(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        composed(
+            &pilot
+                .handle(compose(Some("ni"), None, Some(id("compose"))), &mut h.cx)
+                .await,
+        );
+        let mut refused = Vec::new();
+        for request in [
+            Request::Key {
+                keys: "a".into(),
+                settle_ms: 0,
+                phase: None,
+            },
+            Request::Key {
+                keys: "shift".into(),
+                settle_ms: 0,
+                phase: Some(KeyPhase::Down),
+            },
+            typing("x", None),
+            Request::Drop {
+                target: id("compose"),
+                paths: vec!["/x".into()],
+                cancel: false,
+                timeout_ms: 1000,
+                settle_ms: 0,
+            },
+        ] {
+            refused.push(refusal(&pilot.handle(request, &mut h.cx).await));
+        }
+        let line = probe(&h);
+        composed(
+            &pilot
+                .handle(compose(None, Some(ComposeEnd::Cancel), None), &mut h.cx)
+                .await,
+        );
+        (refused, line)
+    });
+    for (code, message) in &refused {
+        assert_eq!(*code, ErrorCode::InvalidArgument, "{message}");
+        assert!(
+            message.contains("a composition is open; end it with compose"),
+            "{message}"
+        );
+    }
+    assert_eq!(
+        line,
+        r#"compose text="ni" marked=true keys=0 seen=active press=none"#
+    );
+}
+
+#[test]
+fn a_targeted_type_and_a_drag_press_unmark_first() {
+    let (typed, dragged) = with_demo(640., 400., 1.0, |mut h| async move {
+        open_compose(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        composed(
+            &pilot
+                .handle(compose(Some("ni"), None, Some(id("compose"))), &mut h.cx)
+                .await,
+        );
+        let retyped = pilot
+            .handle(typing("x", Some(id("compose"))), &mut h.cx)
+            .await;
+        assert!(matches!(retyped, Outcome::Ok(_)), "{retyped:?}");
+        let typed = probe(&h);
+        composed(
+            &pilot
+                .handle(compose(Some("ma"), None, None), &mut h.cx)
+                .await,
+        );
+        let drag = Request::Drag {
+            from: id("compose-other"),
+            to: id("compose-probe"),
+            steps: 2,
+            button: MouseButton::Left,
+            modifiers: Vec::new(),
+            hold: false,
+            timeout_ms: 1000,
+            settle_ms: 500,
+        };
+        assert!(matches!(
+            pilot.handle(drag, &mut h.cx).await,
+            Outcome::Ok(_)
+        ));
+        (typed, probe(&h))
+    });
+    assert!(
+        typed.contains(" marked=false ") && typed.contains("ni") && typed.contains('x'),
+        "{typed}"
+    );
+    assert!(
+        dragged.contains(" marked=false ") && dragged.contains("ma"),
+        "{dragged}"
+    );
+    assert!(dragged.ends_with(" press=clean"), "{dragged}");
+}
+
+#[test]
+fn only_a_press_keys_or_compose_give_the_window_focus_back() {
+    let (still, seen_off, keyed, line_keyed, clicked) =
+        with_demo(640., 400., 1.0, |mut h| async move {
+            open_compose(&mut h).await;
+            let pilot = Pilot::new(h.platform.clone());
+            let typed = pilot
+                .handle(typing("ab", Some(id("compose"))), &mut h.cx)
+                .await;
+            assert!(matches!(typed, Outcome::Ok(_)), "{typed:?}");
+            let deactivate = compose(None, Some(ComposeEnd::Deactivate), None);
+            composed(
+                &pilot
+                    .handle(compose(Some("ni"), None, None), &mut h.cx)
+                    .await,
+            );
+            composed(&pilot.handle(deactivate.clone(), &mut h.cx).await);
+            let dir = tempfile::tempdir().unwrap();
+            for request in [
+                Request::Hover {
+                    target: id("compose-other"),
+                    timeout_ms: 1000,
+                    settle_ms: 200,
+                },
+                Request::Scroll {
+                    target: id("compose"),
+                    dx: 0.,
+                    dy: 10.,
+                    modifiers: Vec::new(),
+                    wheel: None,
+                    timeout_ms: 1000,
+                    settle_ms: 200,
+                },
+                Request::Tree {
+                    within: None,
+                    wait_for: None,
+                    timeout_ms: 1000,
+                    settle_ms: 200,
+                },
+                Request::Screenshot {
+                    target: None,
+                    path: dir.path().join("shot.png"),
+                },
+                Request::Wait {
+                    until: WaitUntil::Elapsed(50),
+                    timeout_ms: 1000,
+                },
+                Request::Resize {
+                    width: 600.,
+                    height: 380.,
+                    settle_ms: 200,
+                },
+            ] {
+                let outcome = pilot.handle(request, &mut h.cx).await;
+                assert!(matches!(outcome, Outcome::Ok(_)), "{outcome:?}");
+            }
+            let still = is_active(&mut h);
+            let seen_off = probe(&h);
+            let key = Request::Key {
+                keys: "x".into(),
+                settle_ms: 200,
+                phase: None,
+            };
+            assert!(matches!(pilot.handle(key, &mut h.cx).await, Outcome::Ok(_)));
+            let keyed = is_active(&mut h);
+            let line_keyed = probe(&h);
+            composed(
+                &pilot
+                    .handle(compose(Some("q"), None, None), &mut h.cx)
+                    .await,
+            );
+            composed(&pilot.handle(deactivate, &mut h.cx).await);
+            assert!(matches!(
+                pilot.handle(click(id("compose-other")), &mut h.cx).await,
+                Outcome::Ok(_)
+            ));
+            (still, seen_off, keyed, line_keyed, is_active(&mut h))
+        });
+    assert!(
+        !still,
+        "a call that sends no press or key reactivated the window"
+    );
+    assert_eq!(
+        seen_off,
+        r#"compose text="ab" marked=false keys=2 seen=inactive press=none"#
+    );
+    assert!(keyed);
+    assert_eq!(
+        line_keyed,
+        r#"compose text="abx" marked=false keys=3 seen=active press=none"#
+    );
+    assert!(clicked);
 }

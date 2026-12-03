@@ -59,6 +59,7 @@ struct Held {
 
 const HELD: &str = "a button is held; release it with drag";
 const KEYS_HELD: &str = "keys are held; release them with key";
+const COMPOSITION_OPEN: &str = "a composition is open; end it with compose";
 const NOTHING_COMPOSING: &str = "nothing is composing; start one with text";
 const NOTHING_FOCUSED: &str = "nothing focused takes text; click an input first";
 
@@ -153,6 +154,40 @@ impl Pilot {
                     dialog.message
                 ),
             ));
+        }
+        // An open composition ends on a pointer press, as the Wayland client unmarks before
+        // one; keys and untargeted text would land inside the preedit, so they are refused.
+        if self.composing.borrow().is_some() {
+            if matches!(
+                request,
+                Request::Key { .. } | Request::Type { target: None, .. } | Request::Drop { .. }
+            ) {
+                return Err(PilotError::new(
+                    ErrorCode::InvalidArgument,
+                    COMPOSITION_OPEN,
+                ));
+            }
+            if matches!(
+                request,
+                Request::Click { .. }
+                    | Request::Drag { .. }
+                    | Request::Type {
+                        target: Some(_),
+                        ..
+                    }
+            ) {
+                self.end_for_press(&window);
+            }
+        }
+        // A press or a key gives a deactivated window its keyboard focus back; nothing else does.
+        if matches!(
+            request,
+            Request::Click { .. }
+                | Request::Drag { .. }
+                | Request::Type { .. }
+                | Request::Key { .. }
+        ) {
+            self.reactivate(&window);
         }
         match request {
             Request::Click {
@@ -785,7 +820,7 @@ impl Pilot {
             (None, Some(range)) => {
                 return Err(PilotError::new(
                     ErrorCode::Internal,
-                    format!("the {end:?} left a marked range {range:?}"),
+                    format!("the {} left a marked range {range:?}", end_word(end)),
                 ));
             }
             _ => {}
@@ -1130,7 +1165,6 @@ impl Pilot {
     }
 }
 
-/// The modifiers among `held` keys.
 /// Refuses a `compose` whose arguments cannot describe one input-method step: a preedit or
 /// commit needs non-empty text, cancel and deactivate take none, and `target` focuses only
 /// for text, since its click would end the composition an end without text acts on.
@@ -1155,6 +1189,18 @@ fn check_compose_arguments(
     Ok(())
 }
 
+/// The word the `compose` tool uses for an end, for messages.
+fn end_word(end: Option<ComposeEnd>) -> &'static str {
+    match end {
+        None => "preedit",
+        Some(ComposeEnd::Commit) => "commit",
+        Some(ComposeEnd::Cancel) => "cancel",
+        Some(ComposeEnd::Deactivate) => "deactivate",
+        Some(_) => "end",
+    }
+}
+
+/// The modifiers among `held` keys.
 fn modifiers_of(held: &[Keystroke]) -> Modifiers {
     held.iter()
         .filter_map(modifier_only)
