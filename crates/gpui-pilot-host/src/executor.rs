@@ -844,7 +844,8 @@ impl Pilot {
         Ok((masked, read))
     }
 
-    /// Takes keyboard focus from the window, failing closed if the app takes it straight back.
+    /// Takes keyboard focus from the window, failing closed if GPUI did not take the change
+    /// (its active-status callback swallows an update that fails while the window is moved out).
     fn deactivate(&self, window: &PilotWindow, cx: &mut AsyncApp) -> Handled<()> {
         window.set_active(false);
         if on_window(window, cx, |window, _| Ok(window.is_window_active()))? {

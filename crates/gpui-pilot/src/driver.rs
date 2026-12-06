@@ -214,7 +214,7 @@ fn name_idle_deactivate_host(request: &Request, error: ToolError) -> ToolError {
     );
     if idle_deactivate
         && error.error.code == ErrorCode::InvalidArgument
-        && error.error.message.contains(OLD_IDLE_DEACTIVATE)
+        && error.error.message == OLD_IDLE_DEACTIVATE
     {
         return ToolError::new(
             ErrorCode::Unsupported,
@@ -2079,6 +2079,59 @@ mod tests {
         let unrelated = ToolError::new(ErrorCode::InvalidArgument, "deactivate left the window");
         let kept = name_idle_deactivate_host(&deactivate, unrelated);
         assert_eq!(kept.code(), ErrorCode::InvalidArgument);
+    }
+
+    /// An idle deactivate request, the only one an old host refuses as nothing composing.
+    fn idle_deactivate() -> Request {
+        Request::Compose {
+            text: None,
+            end: Some(ComposeEnd::Deactivate),
+            target: None,
+            timeout_ms: 0,
+            settle_ms: 0,
+        }
+    }
+
+    #[test]
+    fn the_old_refusal_under_another_code_passes_through() {
+        for code in [
+            ErrorCode::Internal,
+            ErrorCode::Unsupported,
+            ErrorCode::Timeout,
+        ] {
+            let error = ToolError::new(code, OLD_IDLE_DEACTIVATE);
+            let kept = name_idle_deactivate_host(&idle_deactivate(), error);
+            assert_eq!(kept.code(), code);
+            assert_eq!(kept.error.message, OLD_IDLE_DEACTIVATE);
+        }
+    }
+
+    #[test]
+    fn a_deactivate_with_text_is_never_rewritten() {
+        let with_text = Request::Compose {
+            text: Some("ni".into()),
+            end: Some(ComposeEnd::Deactivate),
+            target: None,
+            timeout_ms: 0,
+            settle_ms: 0,
+        };
+        let error = ToolError::new(ErrorCode::InvalidArgument, OLD_IDLE_DEACTIVATE);
+        let kept = name_idle_deactivate_host(&with_text, error);
+        assert_eq!(kept.code(), ErrorCode::InvalidArgument);
+        assert_eq!(kept.error.message, OLD_IDLE_DEACTIVATE);
+    }
+
+    #[test]
+    fn a_message_that_only_contains_the_old_refusal_is_kept() {
+        for message in [
+            format!("{OLD_IDLE_DEACTIVATE} first"),
+            format!("after 100 ms: {OLD_IDLE_DEACTIVATE}"),
+        ] {
+            let error = ToolError::new(ErrorCode::InvalidArgument, message.clone());
+            let kept = name_idle_deactivate_host(&idle_deactivate(), error);
+            assert_eq!(kept.code(), ErrorCode::InvalidArgument);
+            assert_eq!(kept.error.message, message);
+        }
     }
 
     /// A fake host answering every `compose` with its own text as the open preedit; a text
