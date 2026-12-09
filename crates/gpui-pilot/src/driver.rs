@@ -1,6 +1,7 @@
 //! The `Driver`: one app at a time through launch, requests, screenshots, crashes and close.
 
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus};
 use std::time::{Duration, Instant};
@@ -20,8 +21,8 @@ use crate::bound::cut;
 use crate::config::{Config, Mode, arg_binds};
 use crate::error::ToolError;
 use crate::launch::{
-    Host, LaunchDir, Timeouts, app_env, exe_was_replaced, log_tail, private_file, run_build,
-    session_command, spawn_host, start_host,
+    Host, LaunchDir, Timeouts, app_env, exe_was_replaced, log_tail, private_file, read_span,
+    run_build, session_command, spawn_host, start_host,
 };
 use crate::params::{
     CloseArgs, ComposeArgs, LaunchArgs, Network, ScreenshotArgs, TypeArgs, absolute, structured,
@@ -989,18 +990,19 @@ impl Driver {
             .dir
             .path()
             .join(format!("shot-{}.png", running.shots));
-        private_file(&path)
+        let file = private_file(&path)
             .map_err(|e| internal(format!("cannot create {}: {e}", path.display())))?;
         let request = Request::Screenshot {
             target: args.target.map(Target::from),
             path: path.clone(),
         };
         let reply = self.call(request, SCREENSHOT_BUDGET)?;
-        let Reply::Screenshot { .. } = reply else {
+        let Reply::Screenshot { w, h, .. } = reply else {
             return Err(internal(format!("unexpected reply {reply:?}")));
         };
         let mut result = structured(&reply);
-        let png = std::fs::read(&path)
+        // The backend rewrites the inode we created; the app may have swapped the name since.
+        let png = read_shot(&file, w, h)
             .map_err(|e| internal(format!("cannot read {}: {e}", path.display())))?;
         if let Some(save_to) = &args.save_to {
             let save_to = absolute(self.base(), save_to);
@@ -1043,6 +1045,26 @@ impl Driver {
         }
         Ok(result)
     }
+}
+
+/// The PNG signature every shot starts with.
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+/// Room past the raw pixels a PNG of them may take (headers, poor compression).
+const SHOT_SLACK: u64 = 1 << 20;
+
+/// The shot in `file`: a regular file no larger than `w` by `h` RGBA pixels plus
+/// `SHOT_SLACK`, starting with the PNG signature. Anything else is an error message.
+fn read_shot(file: &File, w: u32, h: u32) -> Result<Vec<u8>, String> {
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    let bound = u64::from(w) * u64::from(h) * 4 + SHOT_SLACK;
+    if !meta.file_type().is_file() || meta.len() > bound {
+        return Err(format!("{} bytes for a {w}x{h} shot", meta.len()));
+    }
+    let png = read_span(file, 0, meta.len()).map_err(|e| e.to_string())?;
+    if !png.starts_with(PNG_SIGNATURE) {
+        return Err("not a PNG".to_owned());
+    }
+    Ok(png)
 }
 
 /// `result` with `host_pid` added when known; unchanged (the key absent) when `None`, since
@@ -1929,7 +1951,7 @@ mod tests {
                         settled: true,
                     },
                     Request::Screenshot { path, .. } => {
-                        std::fs::write(path, b"png").unwrap();
+                        std::fs::write(path, PNG_SIGNATURE).unwrap();
                         Reply::Screenshot {
                             w: 1,
                             h: 1,
@@ -1943,6 +1965,88 @@ mod tests {
                 write_line(&mut writer, &BackendFrame::new(frame.id, outcome)).unwrap();
             }
         }
+    }
+
+    /// A fake host answering one screenshot of `w` by `h` by running `write` on its path.
+    fn shot_host(
+        w: u32,
+        h: u32,
+        write: impl FnOnce(&Path) + Send + 'static,
+    ) -> impl FnOnce(std::os::unix::net::UnixStream) + Send + 'static {
+        use gpui_pilot_protocol::{BackendFrame, ClientFrame, read_line, write_line};
+        move |stream| {
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            let Ok(Some(frame)) = read_line::<ClientFrame>(&mut reader) else {
+                return;
+            };
+            let Request::Screenshot { path, .. } = &frame.request else {
+                return;
+            };
+            write(path);
+            let reply = Reply::Screenshot { w, h, scale: 1.0 };
+            let outcome = Outcome::Ok(reply);
+            write_line(&mut writer, &BackendFrame::new(frame.id, outcome)).unwrap();
+        }
+    }
+
+    fn shoot(
+        driver: &mut Driver,
+        host: impl FnOnce(std::os::unix::net::UnixStream) + Send + 'static,
+    ) -> Result<(Value, Vec<u8>), ToolError> {
+        let project = driver.base().to_path_buf();
+        hold_in(
+            driver,
+            "/usr/bin/sleep",
+            &["60"],
+            Mode::Headless,
+            project,
+            host,
+        );
+        let args = ScreenshotArgs {
+            target: None,
+            save_to: None,
+        };
+        driver.screenshot(args)
+    }
+
+    #[test]
+    fn a_shot_swapped_for_a_link_returns_no_foreign_bytes() {
+        let (mut driver, root) = fixture(None);
+        let marker = root.path().join("marker");
+        std::fs::write(&marker, b"\x89PNG\r\n\x1a\nFOREIGN").unwrap();
+        let host = shot_host(1, 1, move |path| {
+            std::fs::remove_file(path).unwrap();
+            std::os::unix::fs::symlink(&marker, path).unwrap();
+        });
+        match shoot(&mut driver, host) {
+            Ok((_, png)) => assert!(!png.windows(7).any(|w| w == b"FOREIGN")),
+            Err(error) => assert_eq!(error.code(), ErrorCode::Internal),
+        }
+    }
+
+    #[test]
+    fn a_shot_that_is_not_a_png_is_internal() {
+        let (mut driver, _root) = fixture(None);
+        let host = shot_host(1, 1, |path| std::fs::write(path, b"not a png").unwrap());
+        let Err(error) = shoot(&mut driver, host) else {
+            panic!("a shot was returned");
+        };
+        assert_eq!(error.code(), ErrorCode::Internal, "{}", error.error.message);
+    }
+
+    #[test]
+    fn a_shot_past_its_pixel_bound_is_internal() {
+        let (mut driver, _root) = fixture(None);
+        let host = shot_host(1, 1, |path| {
+            let mut big = PNG_SIGNATURE.to_vec();
+            big.resize(2 << 20, 0);
+            std::fs::write(path, big).unwrap();
+        });
+        let Err(error) = shoot(&mut driver, host) else {
+            panic!("a shot was returned");
+        };
+        assert_eq!(error.code(), ErrorCode::Internal, "{}", error.error.message);
     }
 
     #[test]
