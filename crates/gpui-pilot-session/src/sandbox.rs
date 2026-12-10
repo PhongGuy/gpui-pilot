@@ -7,7 +7,8 @@ use rustix::fs::OFlags;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -174,6 +175,67 @@ impl Bind {
             Some(path) => Bind::rw(path),
             None => Bind::ro(spec),
         }
+    }
+}
+
+/// The inode a bind's source named when the server checked it; the agent compares it with
+/// what the sandbox shows at `dest` before the app starts, so a path swapped after the check
+/// fails the launch instead of reaching the app (bind mounts keep the device and inode).
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pinned {
+    pub dest: PathBuf,
+    pub dev: u64,
+    pub ino: u64,
+}
+
+impl Pinned {
+    pub fn new(dest: impl Into<PathBuf>, dev: u64, ino: u64) -> Pinned {
+        Pinned {
+            dest: dest.into(),
+            dev,
+            ino,
+        }
+    }
+
+    /// The agent's `--pin` value, `DEV:INO:DEST`; the path goes last since it may hold `:`.
+    pub fn to_arg(&self) -> OsString {
+        let mut arg = OsString::from(format!("{}:{}:", self.dev, self.ino));
+        arg.push(&self.dest);
+        arg
+    }
+
+    /// Reads `to_arg`'s form; the dest must be absolute.
+    pub fn parse(arg: &OsStr) -> Result<Pinned, String> {
+        let bad = || format!("--pin {arg:?} is not DEV:INO:/PATH");
+        let bytes = arg.as_encoded_bytes();
+        let mut parts = bytes.splitn(3, |&b| b == b':');
+        let mut number = || {
+            parts
+                .next()
+                .and_then(|n| std::str::from_utf8(n).ok()?.parse::<u64>().ok())
+        };
+        let (Some(dev), Some(ino)) = (number(), number()) else {
+            return Err(bad());
+        };
+        let dest = parts.next().map(|p| PathBuf::from(OsStr::from_bytes(p)));
+        match dest {
+            Some(dest) if dest.is_absolute() => Ok(Pinned { dest, dev, ino }),
+            _ => Err(bad()),
+        }
+    }
+
+    /// Err naming `dest` when it is missing or names another inode than the pinned one.
+    pub fn check(&self) -> Result<(), String> {
+        let shown = std::fs::metadata(&self.dest)
+            .map_err(|e| format!("bind {} cannot be read: {e}", self.dest.display()))?;
+        if (shown.dev(), shown.ino()) != (self.dev, self.ino) {
+            return Err(format!(
+                "bind {} changed after the server checked it",
+                self.dest.display()
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -681,6 +743,34 @@ mod tests {
             let at = position(&argv, run).unwrap_or_else(|| panic!("{run:?} missing"));
             assert!(at > user, "{run:?} must follow the /run/user tmpfs");
         }
+    }
+
+    #[test]
+    fn a_pin_round_trips_through_its_agent_argument() {
+        let pin = Pinned::new("/srv/a:b c", 66310, 4339243);
+        assert_eq!(pin.to_arg(), OsString::from("66310:4339243:/srv/a:b c"));
+        assert_eq!(Pinned::parse(&pin.to_arg()).unwrap(), pin);
+        for bad in ["", "1:2", "x:2:/a", "1:y:/a", "1:2:relative"] {
+            assert!(Pinned::parse(OsStr::new(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_pin_refuses_a_path_that_now_names_another_inode() {
+        let dir = tempfile::tempdir().unwrap();
+        let (kept, other) = (dir.path().join("kept"), dir.path().join("other"));
+        std::fs::create_dir(&kept).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let meta = std::fs::metadata(&kept).unwrap();
+        let pin = Pinned::new(&kept, meta.dev(), meta.ino());
+        assert_eq!(pin.check(), Ok(()));
+        // The checked folder moves away and a symlink to another takes its name.
+        std::fs::rename(&kept, dir.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(&other, &kept).unwrap();
+        let error = pin.check().unwrap_err();
+        assert!(error.contains(&kept.display().to_string()), "{error}");
+        std::fs::remove_file(&kept).unwrap();
+        assert!(pin.check().is_err(), "a missing path is refused too");
     }
 
     #[test]

@@ -26,7 +26,7 @@ use rustix::process::{
 
 use crate::SessionError;
 use crate::resolve::{Actionable, actionable, at_point, resolve};
-use crate::sandbox::Output;
+use crate::sandbox::{Output, Pinned};
 use crate::session::Session;
 use crate::tree;
 
@@ -112,14 +112,18 @@ impl Quiet {
 #[derive(Debug, PartialEq)]
 pub struct AgentArgs {
     pub env: Vec<(String, String)>,
+    /// Bind sources as the server checked them, compared before the app starts.
+    pub pins: Vec<Pinned>,
     pub program: PathBuf,
     pub args: Vec<OsString>,
 }
 
-/// `[--env NAME=VALUE]... -- PROGRAM [ARG]...`; anything else is an error message.
+/// `[--env NAME=VALUE | --pin DEV:INO:/PATH]... -- PROGRAM [ARG]...`; anything else is an
+/// error message.
 pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<AgentArgs, String> {
     let mut args = args.into_iter();
     let mut env = Vec::new();
+    let mut pins = Vec::new();
     // Options end at `--`; everything after it belongs to the app, untouched.
     loop {
         let Some(arg) = args.next() else {
@@ -139,12 +143,17 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<AgentArgs,
                     _ => return Err(format!("--env {pair:?} is not NAME=VALUE")),
                 }
             }
+            Some("--pin") => {
+                let pin = args.next().ok_or("--pin needs DEV:INO:/PATH")?;
+                pins.push(Pinned::parse(&pin)?);
+            }
             _ => return Err(format!("unexpected argument {arg:?} before `--`")),
         }
     }
     let program = args.next().ok_or("expected a PROGRAM after `--`")?;
     Ok(AgentArgs {
         env,
+        pins,
         program: program.into(),
         args: args.collect(),
     })
@@ -180,6 +189,16 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // A bind whose source was swapped after the server checked it fails before any app starts.
+    if let Some(why) = parsed.pins.iter().find_map(|pin| pin.check().err()) {
+        let error = SessionError::LaunchFailed {
+            stage: "binds",
+            message: why,
+        };
+        eprintln!("gpui-pilot session-agent: {error}");
+        answer(&mut writer, id, Outcome::Err(error.into()));
+        return ExitCode::from(1);
+    }
     match Agent::bring_up(parsed, &launch) {
         Ok((agent, hello)) => {
             if !answer(&mut writer, id, Outcome::Ok(hello)) {
@@ -1800,6 +1819,29 @@ mod tests {
         assert_eq!(parsed.program, PathBuf::from("/app"));
         assert_eq!(parsed.args, os(&["--boot", "-v"]));
         assert_eq!(parse_args(os(&["--", "/app"])).unwrap().env, vec![]);
+    }
+
+    #[test]
+    fn pins_come_before_the_program() {
+        let parsed = parse_args(os(&[
+            "--pin",
+            "36:7:/tmp/a",
+            "--env",
+            "A=1",
+            "--pin",
+            "1:2:/srv/b",
+            "--",
+            "/app",
+        ]))
+        .unwrap();
+        assert_eq!(
+            parsed.pins,
+            vec![Pinned::new("/tmp/a", 36, 7), Pinned::new("/srv/b", 1, 2)]
+        );
+        assert_eq!(parse_args(os(&["--", "/app"])).unwrap().pins, vec![]);
+        for bad in [&["--pin", "x", "--", "/app"][..], &["--pin"]] {
+            assert!(parse_args(os(bad)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
