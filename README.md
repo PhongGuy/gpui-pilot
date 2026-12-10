@@ -67,7 +67,7 @@ Scrolling by pixels is approximate in session mode. The only scroll that reaches
 
 The network in session mode is `none` by default: no network at all. With `pasta`, the app gets a user-mode network stack, and `launch {"host_ports": [8080]}` lets it reach a server on the host's `127.0.0.1:8080` and nothing else on the host's loopback. Only the host's loopback is limited that way: with `pasta` the app has full outbound network access, including the host's own addresses other than loopback, so use `none` when the app must not reach the network.
 
-Host files are made visible inside the sandbox with `binds` in the config. Launch `args` that are absolute paths to existing files or folders are bound read-write at the same path, except device and kernel paths, Unix sockets, and anything that would expose the desktop session.
+Host files are made visible inside the sandbox with `binds` in the config. Launch `args` that are absolute paths to existing files or folders are bound read-write at the same path, except device and kernel paths, Unix sockets, and anything that would expose the desktop session. Each bound path is checked again just before the sandbox starts and is pinned to the file it named then; one that changed in between fails `launch` (since v0.14.3).
 
 The sandbox holds only the launch's own folder, the app binary itself, the gpui-pilot binary and these binds; the project root and the binary's folder are not there. The app starts in its launch's data folder under `/tmp/gpui-pilot-<uid>/`, so a relative path in the app or in a launch `env` value resolves there, not in the project. A path that climbs out through `..` from a folder that is not bound, such as `env!("CARGO_MANIFEST_DIR")` joined with `../../assets`, fails even when `assets` is bound, because every folder along the path must exist. Give the app an absolute path through `env` (`launch {"mode": "session", "env": {"MY_ASSETS": "/home/me/app/assets"}}`), normalise the path when the app is built, or embed the files.
 
@@ -75,7 +75,7 @@ The sandbox holds only the launch's own folder, the app binary itself, the gpui-
 
 The server and host agree on a protocol version in their first message. This release speaks protocol 16. The server still launches hosts back to protocol 7: it retries at the version the host names and answers `Unsupported` for the features an older host lacks (`compose` needs 16, `hold` and `release` on `key` need 15, `hold` on `drag` and its continuation need 14, `appearance: light` on `launch` and `fail` on `pick_file` need 13, `a11y` on `frames` 12, `resize` 11, `drop` 10, a right or middle `drag` 9, `modifiers` on `click` and `drag` 8). To use a newer feature, move the app's `gpui-pilot-host` to the matching tag and rebuild the pilot binary.
 
-Releases are git tags with a semver version, for example `v0.12.0`. Each release's host is built against one gpui-kit version: v0.1.0 against gpui-kit 0.7.1, v0.2.0 and v0.3.0 against 0.9.0, v0.3.1 to v0.5.0 against 0.9.1, v0.6.0 against 0.10.0, v0.7.0 to v0.10.0 against 0.11.0, and v0.11.0 to v0.14.2 against 0.12.0. A move to a new gpui-kit is a minor version, since the app has to move with it. v0.1.0 to v0.8.1 speak protocol 11, v0.9.0 to v0.9.6 speak 12, v0.10.0 and v0.11.0 speak 13, v0.12.0 and v0.12.1 speak 14, v0.13.0 speaks 15, and v0.14.0 to v0.14.2 speak 16. The server launches hosts back to protocol 7, so the newest installed server drives apps pinned to any of these tags; an older server cannot drive a newer host. A host newer than the server is refused with `ProtocolMismatch`; since v0.9.5 its message tells you to restart (reconnect) the MCP server or install the host's tag, while an older server passes on the host's own refusal, which only names both versions. A host older than protocol 7 is refused with `ProtocolMismatch` telling you to move the app's `gpui-pilot-host` to a newer tag.
+Releases are git tags with a semver version, for example `v0.12.0`. Each release's host is built against one gpui-kit version: v0.1.0 against gpui-kit 0.7.1, v0.2.0 and v0.3.0 against 0.9.0, v0.3.1 to v0.5.0 against 0.9.1, v0.6.0 against 0.10.0, v0.7.0 to v0.10.0 against 0.11.0, and v0.11.0 to v0.14.3 against 0.12.0. A move to a new gpui-kit is a minor version, since the app has to move with it. v0.1.0 to v0.8.1 speak protocol 11, v0.9.0 to v0.9.6 speak 12, v0.10.0 and v0.11.0 speak 13, v0.12.0 and v0.12.1 speak 14, v0.13.0 speaks 15, and v0.14.0 to v0.14.3 speak 16. The server launches hosts back to protocol 7, so the newest installed server drives apps pinned to any of these tags; an older server cannot drive a newer host. A host newer than the server is refused with `ProtocolMismatch`; since v0.9.5 its message tells you to restart (reconnect) the MCP server or install the host's tag, while an older server passes on the host's own refusal, which only names both versions. A host older than protocol 7 is refused with `ProtocolMismatch` telling you to move the app's `gpui-pilot-host` to a newer tag.
 
 ## Requirements
 
@@ -95,7 +95,7 @@ Releases are git tags with a semver version, for example `v0.12.0`. Each release
 ## Install the server
 
 ```sh
-cargo install --locked --git https://github.com/PhongGuy/gpui-pilot --tag v0.14.2 gpui-pilot
+cargo install --locked --git https://github.com/PhongGuy/gpui-pilot --tag v0.14.3 gpui-pilot
 ```
 
 This installs `gpui-pilot` into `~/.cargo/bin`. `gpui-pilot mcp` (or `gpui-pilot` with no argument) serves MCP over stdio, and `gpui-pilot --version` prints the installed version.
@@ -160,7 +160,7 @@ publish = false
 [dependencies]
 my-app = { path = "../../crates/my-app" }
 gpui-kit = "=0.12.0"
-gpui-pilot-host = { git = "https://github.com/PhongGuy/gpui-pilot", tag = "v0.14.2" }
+gpui-pilot-host = { git = "https://github.com/PhongGuy/gpui-pilot", tag = "v0.14.3" }
 anyhow = "1"
 
 # Optional: optimised dependencies make the app much faster under the pilot.
