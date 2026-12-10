@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -13,7 +14,7 @@ use gpui_pilot_protocol::{
     BackendFrame, ClientFrame, ErrorCode, LaunchParams, Modifier, Outcome, PROTOCOL_VERSION,
     PickAnswer, PilotError, Rect, Reply, Request, Segment, Target, Wheel, read_line, write_line,
 };
-use gpui_pilot_session::sandbox::{Bind, Network, Output, Sandbox, preflight};
+use gpui_pilot_session::sandbox::{Bind, Network, Output, Pinned, Sandbox, preflight};
 use rustix::process::{Pid, Signal, kill_process_group};
 
 fn session_tests() -> bool {
@@ -67,6 +68,17 @@ impl Agent {
 
     /// As `start_with`, with `args` given to the app through the hello's launch args.
     fn start_with_args(version: u32, env: &[&str], args: &[&str]) -> (Agent, Outcome) {
+        Agent::start_bound(version, env, args, &[], &[])
+    }
+
+    /// As `start_with_args`, with `binds` added to the sandbox and `pins` passed as `--pin`.
+    fn start_bound(
+        version: u32,
+        env: &[&str],
+        args: &[&str],
+        binds: &[Bind],
+        pins: &[Pinned],
+    ) -> (Agent, Outcome) {
         let dir = tempfile::Builder::new()
             .prefix("gp-")
             .tempdir_in("/tmp")
@@ -85,6 +97,7 @@ impl Agent {
         );
         let mut sandbox = Sandbox::new(dir.path(), Output::new(1280, 800, 1.5));
         sandbox.binds.push(Bind::ro(exe.parent().unwrap()));
+        sandbox.binds.extend(binds.iter().cloned());
         sandbox
             .vars
             .push(("GPUI_PILOT_SOCKET".into(), socket.display().to_string()));
@@ -92,6 +105,9 @@ impl Agent {
         let mut agent_args: Vec<OsString> = vec!["session-agent".into()];
         for pair in env {
             agent_args.extend(["--env".into(), OsString::from(*pair)]);
+        }
+        for pin in pins {
+            agent_args.extend(["--pin".into(), pin.to_arg()]);
         }
         agent_args.extend(["--".into(), demo.into_os_string()]);
         let mut child = sandbox
@@ -234,6 +250,62 @@ fn hello_places_the_window_and_close_ends_the_agent() {
         .wait_exit(Duration::from_secs(10))
         .expect("the agent exits after close");
     assert!(status.success(), "{status}");
+}
+
+#[test]
+fn a_bind_swapped_after_its_check_fails_the_launch_before_the_app_starts() {
+    if !session_tests() {
+        return;
+    }
+    let host = tempfile::Builder::new()
+        .prefix("gp-pin-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let (checked, other) = (host.path().join("checked"), host.path().join("other"));
+    std::fs::create_dir(&checked).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let pin = |path: &std::path::Path| {
+        let meta = std::fs::metadata(path).unwrap();
+        Pinned::new(path, meta.dev(), meta.ino())
+    };
+    let (still, swapped) = (pin(&other), pin(&checked));
+    // The checked folder moves away and a symlink to another folder takes its name, which
+    // bwrap follows when it mounts the bind.
+    std::fs::rename(&checked, host.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(&other, &checked).unwrap();
+    let binds = [Bind::rw(&checked), Bind::rw(&other)];
+    let (mut agent, hello) = Agent::start_bound(
+        PROTOCOL_VERSION,
+        &[],
+        &[],
+        &binds,
+        &[still.clone(), swapped],
+    );
+    let Outcome::Err(error) = hello else {
+        panic!("a swapped bind must fail the launch: {hello:?}")
+    };
+    assert_eq!(error.code, ErrorCode::LaunchFailed, "{error:?}");
+    assert!(
+        error.message.contains(&checked.display().to_string()),
+        "{error:?}"
+    );
+    agent
+        .wait_exit(Duration::from_secs(10))
+        .expect("the agent exits");
+    // The demo prints state lines from its first frame; the closed stdout carried none.
+    assert_eq!(
+        agent.states.recv_timeout(Duration::from_secs(5)),
+        Err(RecvTimeoutError::Disconnected),
+        "the app never started"
+    );
+    drop(agent);
+    // A pin that still matches lets the same launch through.
+    let (_agent, hello) =
+        Agent::start_bound(PROTOCOL_VERSION, &[], &[], &[Bind::rw(&other)], &[still]);
+    assert!(
+        matches!(hello, Outcome::Ok(Reply::Hello { .. })),
+        "{hello:?}"
+    );
 }
 
 #[test]

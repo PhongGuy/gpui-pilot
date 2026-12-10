@@ -44,7 +44,7 @@ fn main() -> ExitCode {
         }
         Some(other) => {
             eprintln!(
-                "gpui-pilot: unknown command `{other}`; usage: gpui-pilot [mcp] | gpui-pilot --version | gpui-pilot session-agent [--env NAME=VALUE]... -- PROGRAM [ARG]..."
+                "gpui-pilot: unknown command `{other}`; usage: gpui-pilot [mcp] | gpui-pilot --version | gpui-pilot session-agent [--env NAME=VALUE | --pin DEV:INO:/PATH]... -- PROGRAM [ARG]..."
             );
             ExitCode::from(2)
         }
