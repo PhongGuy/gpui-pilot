@@ -2,14 +2,14 @@
 //! async context; the app quits when the body returns.
 #![allow(dead_code)]
 
-use std::{future::Future, rc::Rc, sync::mpsc, time::Duration};
+use std::{cell::Cell, future::Future, rc::Rc, sync::mpsc, time::Duration};
 
 use gpui_kit::accesskit::TreeUpdate;
 use gpui_kit::base::Root;
 use gpui_kit::base::test_support::snapshots;
 use gpui_kit::{
     App, AppContext as _, Application, AsyncApp, Bounds, ElementId, Entity, MouseButton, Pixels,
-    Point, WindowBounds, WindowHandle, WindowOptions, px, size,
+    Point, Task, WindowBounds, WindowHandle, WindowOptions, px, size,
 };
 use gpui_pilot_host::{Frame, PilotPlatform, PilotWindow, Settled};
 use pilot_demo::DemoView;
@@ -112,20 +112,31 @@ where
             ))),
             ..WindowOptions::default()
         };
-        let mut demo = None;
-        let window = cx.open_window(options, |window, cx| {
-            let view = cx.new(|cx| DemoView::new(window, cx));
-            demo = Some(view.clone());
-            cx.new(|cx| Root::new(view, window, cx))
-        })?;
-        Ok((window, demo.expect("open_window builds the root view")))
+        // GPUI's build closure is `'static`, so the view comes back through a shared slot.
+        let demo = Rc::new(Cell::new(None));
+        let window = cx.open_window(options, {
+            let demo = demo.clone();
+            move |window, cx| {
+                let view = cx.new(|cx| DemoView::new(window, cx));
+                demo.set(Some(view.clone()));
+                cx.new(|cx| Root::new(view, window, cx))
+            }
+        });
+        cx.spawn(async move |_| {
+            let window = window.await?;
+            Ok((
+                window,
+                demo.take().expect("open_window builds the root view"),
+            ))
+        })
     };
     run_demo(platform, place, body)
 }
 
 fn run_demo<F, Fut, R>(
     platform: Rc<PilotPlatform>,
-    open: impl FnOnce(&mut App) -> anyhow::Result<(WindowHandle<Root>, Entity<DemoView>)> + 'static,
+    open: impl FnOnce(&mut App) -> Task<anyhow::Result<(WindowHandle<Root>, Entity<DemoView>)>>
+    + 'static,
     body: F,
 ) -> R
 where
@@ -135,14 +146,15 @@ where
 {
     run_app(platform.clone(), move |cx, done| {
         pilot_demo::init(cx);
-        let (window, demo) = open(cx).expect("open pilot-demo");
-        let harness = Harness {
-            platform,
-            window,
-            demo,
-            cx: cx.to_async(),
-        };
+        let opened = open(cx);
         cx.spawn(async move |cx| {
+            let (window, demo) = opened.await.expect("open pilot-demo");
+            let harness = Harness {
+                platform,
+                window,
+                demo,
+                cx: cx.clone(),
+            };
             done.send(body(harness).await).ok();
             cx.update(|cx| cx.quit());
         })

@@ -9,7 +9,8 @@ use std::{
 
 use futures::{StreamExt as _, channel::mpsc};
 use gpui_kit::{
-    App, Application, AssetSource, Pixels, SharedString, Size, WindowAppearance, px, size,
+    AnyWindowHandle, App, Application, AssetSource, Pixels, SharedString, Size, Task,
+    WindowAppearance, px, size,
 };
 use gpui_pilot_protocol::{
     Appearance, BackendFrame, ClientFrame, ErrorCode, LaunchParams, Outcome, PROTOCOL_VERSION,
@@ -23,10 +24,12 @@ use crate::{Pilot, PilotPlatform, settle::settle};
 pub trait PilotApp: 'static {
     fn assets(&self) -> Option<Arc<dyn AssetSource>>;
     fn init(&self, cx: &mut App);
-    fn open(&self, launch: &Launch, cx: &mut App) -> anyhow::Result<()>;
+    /// Opens the main window; the host awaits the task before answering `Hello`.
+    fn open(&self, launch: Launch, cx: &mut App) -> Task<anyhow::Result<AnyWindowHandle>>;
 }
 
 /// The launch parameters an app's `open` sees, built from the server's `Hello`.
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct Launch {
     pub data_dir: PathBuf,
@@ -57,7 +60,8 @@ const LAUNCH_FAILED: u8 = 1;
 /// Runs `app` under the pilot until the server closes it; the exit code says how it ended.
 /// Call it first thing in `main`: it rewrites the D-Bus addresses, which is only sound while
 /// the process has one thread, and exits 2 otherwise. Exits 2 without a socket or a `Hello` or
-/// on a rate outside `REFRESH_RATES_HZ`, 3 on a protocol mismatch, 1 if `open` fails.
+/// on a rate outside `REFRESH_RATES_HZ`, 3 on a protocol mismatch, 1 if `open` fails or
+/// resolves to no open window.
 pub fn run(app: impl PilotApp) -> ExitCode {
     if let Err(error) = isolate_from_buses() {
         eprintln!("gpui-pilot: {error}");
@@ -106,14 +110,15 @@ pub fn run(app: impl PilotApp) -> ExitCode {
     let exit_code = exit.clone();
     application.run(move |cx| {
         app.init(cx);
-        if let Err(error) = app.open(&launch, cx) {
-            let error = PilotError::new(ErrorCode::LaunchFailed, format!("{error:#}"));
-            write_line(&mut writer, &BackendFrame::new(id, Outcome::Err(error))).ok();
-            exit_code.set(LAUNCH_FAILED);
-            cx.quit();
-            return;
-        }
-        serve(platform, reader, writer, id, window, settle_ms, cx);
+        let opened = app.open(launch, cx);
+        let hello = PendingHello {
+            id,
+            window,
+            settle_ms,
+            opened,
+            exit: exit_code,
+        };
+        serve(platform, reader, writer, hello, cx);
     });
     ExitCode::from(exit.get())
 }
@@ -199,20 +204,35 @@ fn handshake(
     }
 }
 
-/// Answers the `Hello` with `hello_id` once the main window settles (within `settle_ms`),
-/// then feeds frames from a reader thread to a foreground task that answers them in order.
-/// The app quits on `Close`, on a `CloseWindow` that closed, when the app itself quit during
-/// a request (after that reply), at end of stream, or when a reply
-/// cannot be written.
+/// The `Hello` still to answer: its id, the reply's window, the settle budget, the app's
+/// open task, and the exit code a failed open sets.
+struct PendingHello {
+    id: u64,
+    window: WindowInfo,
+    settle_ms: u64,
+    opened: Task<anyhow::Result<AnyWindowHandle>>,
+    exit: Rc<Cell<u8>>,
+}
+
+/// Answers the `Hello` once the app's open task resolves and its window settles (within
+/// `settle_ms`), or with `LaunchFailed` and exit 1 when the open fails; then feeds frames
+/// from a reader thread to a foreground task that answers them in order. The app quits on
+/// `Close`, on a `CloseWindow` that closed, when the app itself quit during a request (after
+/// that reply), at end of stream, or when a reply cannot be written.
 fn serve(
     platform: Rc<PilotPlatform>,
     mut reader: BufReader<UnixStream>,
     mut writer: UnixStream,
-    hello_id: u64,
-    window: WindowInfo,
-    settle_ms: u64,
+    hello: PendingHello,
     cx: &mut App,
 ) {
+    let PendingHello {
+        id: hello_id,
+        window,
+        settle_ms,
+        opened,
+        exit,
+    } = hello;
     let (frames, mut incoming) = mpsc::unbounded::<ClientFrame>();
     let mut rejects = writer.try_clone().ok();
     std::thread::spawn(move || {
@@ -246,15 +266,32 @@ fn serve(
         }
     });
     cx.spawn(async move |cx| {
-        // The app's `open` only schedules its loading; settling first means the agent's
-        // first request sees the loaded window rather than racing it.
-        let settled = match platform.main_window() {
-            Some(main) => {
-                let budget = Duration::from_millis(settle_ms);
-                settle(&platform, &main, cx, budget).await.settled
-            }
-            None => false,
+        // The app's window exists only once its open task resolves; a failed open or a handle
+        // to no open window answers the Hello with LaunchFailed and ends the host with exit 1.
+        let main = match opened.await {
+            Ok(handle) => platform
+                .window_for(handle)
+                .ok_or_else(|| anyhow::anyhow!("open resolved to a window that is not open")),
+            Err(error) => Err(error),
         };
+        let main = match main {
+            Ok(main) => main,
+            Err(error) => {
+                let error = PilotError::new(ErrorCode::LaunchFailed, format!("{error:#}"));
+                write_line(
+                    &mut writer,
+                    &BackendFrame::new(hello_id, Outcome::Err(error)),
+                )
+                .ok();
+                exit.set(LAUNCH_FAILED);
+                cx.update(|cx| cx.quit());
+                return;
+            }
+        };
+        // Settling first means the agent's first request sees the loaded window rather than
+        // racing the app's own loading.
+        let budget = Duration::from_millis(settle_ms);
+        let settled = settle(&platform, &main, cx, budget).await.settled;
         let hello = Reply::Hello {
             version: PROTOCOL_VERSION,
             pid: std::process::id(),

@@ -208,6 +208,13 @@ impl PilotPlatform {
         self.open_windows().into_iter().next()
     }
 
+    /// The open window GPUI knows by `handle`, if it is still open.
+    pub fn window_for(&self, handle: AnyWindowHandle) -> Option<PilotWindow> {
+        self.open_windows()
+            .into_iter()
+            .find(|window| window.handle() == handle)
+    }
+
     fn open_windows(&self) -> Vec<PilotWindow> {
         self.windows
             .borrow()

@@ -809,7 +809,9 @@ pub(crate) mod tests {
     use std::{borrow::Cow, cell::Cell, rc::Rc};
 
     use anyhow::anyhow;
-    use gpui_kit::{AtlasKey, AtlasTile, DevicePixels, WindowHandle, WindowId, point, px, size};
+    use gpui_kit::{
+        AtlasKey, AtlasTextureId, AtlasTile, DevicePixels, WindowHandle, WindowId, point, px, size,
+    };
 
     use super::*;
 
@@ -839,6 +841,10 @@ pub(crate) mod tests {
             Ok(None)
         }
         fn remove(&self, _: &AtlasKey) {}
+        fn remove_where(&self, _: &mut dyn FnMut(&AtlasKey) -> bool) {}
+        fn texture_bytes(&self, _: AtlasTextureId) -> usize {
+            0
+        }
     }
 
     #[test]
