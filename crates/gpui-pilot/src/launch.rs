@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use gpui_pilot_protocol::{
@@ -25,6 +26,8 @@ use crate::error::ToolError;
 
 /// Lines of build or host output a failure reports.
 pub(crate) const TAIL_LINES: usize = 40;
+/// The most of `host.log`'s end `log_tail` reads, so a flooding app cannot balloon a reply.
+const LOG_TAIL_BYTES: u64 = 64 * 1024;
 /// Lines of `host.log` quoted in the message when the host exits before connecting.
 const EXIT_LOG_LINES: usize = 8;
 const EXITED_EARLY: &str = "the host exited before connecting";
@@ -80,15 +83,38 @@ pub(crate) fn pilot_root(temp: &Path) -> std::io::Result<PathBuf> {
     Ok(root)
 }
 
-/// Creates or truncates `path` with mode 0600, refusing to follow a symlink (`O_NOFOLLOW`).
+/// Creates `path` afresh as an empty 0600 file, open for reading and writing. The app can plant
+/// a link, FIFO or file at the name, so whatever holds it is unlinked first, never opened; a name
+/// that reappears before the exclusive create is an error.
 pub(crate) fn private_file(path: &Path) -> std::io::Result<File> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
     OpenOptions::new()
+        .read(true)
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .custom_flags(OFlags::NOFOLLOW.bits() as i32)
         .open(path)
+}
+
+/// Up to `len` bytes of `file` from `offset`, fewer at its end. Positioned reads leave the
+/// shared file offset alone, so a child writing through the same description is unaffected.
+pub(crate) fn read_span(file: &File, offset: u64, len: u64) -> std::io::Result<Vec<u8>> {
+    let mut buf = vec![0; usize::try_from(len).map_err(std::io::Error::other)?];
+    let mut got = 0;
+    while got < buf.len() {
+        match file.read_at(&mut buf[got..], offset + got as u64) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    buf.truncate(got);
+    Ok(buf)
 }
 
 /// A private `gp-XXXXXX` directory per launch, removed on drop, and a sibling `gp-XXXXXX`
@@ -97,6 +123,8 @@ pub(crate) fn private_file(path: &Path) -> std::io::Result<File> {
 pub(crate) struct LaunchDir {
     dir: tempfile::TempDir,
     pick: tempfile::TempDir,
+    /// The `host.log` this launch created; the name is the app's to replace, the handle is not.
+    log: Mutex<Option<File>>,
 }
 
 impl LaunchDir {
@@ -133,6 +161,7 @@ impl LaunchDir {
         let launch = LaunchDir {
             dir: owned()?,
             pick: owned()?,
+            log: Mutex::new(None),
         };
         for sub in [
             launch.home(),
@@ -198,6 +227,19 @@ impl LaunchDir {
 
     pub fn log(&self) -> PathBuf {
         self.path().join("host.log")
+    }
+
+    /// Drops the kept `host.log` handle, so `log_tail` is empty until `create_log` runs again.
+    pub fn forget_log(&self) {
+        *self.log.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Creates `host.log` afresh (`private_file`) and keeps a handle for `log_tail`.
+    pub fn create_log(&self) -> std::io::Result<File> {
+        let file = private_file(&self.log())?;
+        let kept = file.try_clone()?;
+        *self.log.lock().unwrap_or_else(|e| e.into_inner()) = Some(kept);
+        Ok(file)
     }
 
     /// Staged pick inputs, bound read-only at the same path inside the sandbox.
@@ -310,9 +352,18 @@ pub(crate) fn tail(text: &str, n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
-/// The last `TAIL_LINES` lines of `host.log`, lossily decoded; empty when there is none.
+/// The last `TAIL_LINES` lines of the last `LOG_TAIL_BYTES` of the `host.log` this launch
+/// created, lossily decoded and read through its handle; empty when there is none.
 pub(crate) fn log_tail(dir: &LaunchDir) -> String {
-    std::fs::read(dir.log())
+    let log = dir.log.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(file) = log.as_ref() else {
+        return String::new();
+    };
+    file.metadata()
+        .and_then(|meta| {
+            let start = meta.len().saturating_sub(LOG_TAIL_BYTES);
+            read_span(file, start, meta.len() - start)
+        })
         .map(|bytes| tail(&String::from_utf8_lossy(&bytes), TAIL_LINES))
         .unwrap_or_default()
 }
@@ -598,6 +649,8 @@ pub(crate) fn start_host(
     version: u32,
     timeouts: Timeouts,
 ) -> Result<(Host, WindowInfo), ToolError> {
+    // A failure before this launch's log exists must not quote the previous launch's log.
+    dir.forget_log();
     let failed = |message: String| {
         ToolError::new(ErrorCode::LaunchFailed, message).with("log_tail", log_tail(dir))
     };
@@ -605,7 +658,8 @@ pub(crate) fn start_host(
     let listener = UnixListener::bind(dir.socket())
         .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
         .map_err(|e| failed(format!("cannot listen on {}: {e}", dir.socket().display())))?;
-    let log = private_file(&dir.log())
+    let log = dir
+        .create_log()
         .map_err(|e| failed(format!("cannot create {}: {e}", dir.log().display())))?;
     let log_err = log
         .try_clone()
@@ -1053,9 +1107,107 @@ pub(crate) mod tests {
             std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o600
         );
+        std::fs::write(&file, "ours").unwrap();
         let link = elsewhere.path().join("link");
         std::os::unix::fs::symlink(&file, &link).unwrap();
-        assert!(private_file(&link).is_err(), "a symlink is never followed");
+        private_file(&link).unwrap();
+        let replaced = std::fs::symlink_metadata(&link).unwrap();
+        assert!(replaced.file_type().is_file(), "the link was replaced");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "ours",
+            "never followed"
+        );
+    }
+
+    #[test]
+    fn a_planted_fifo_is_replaced_without_blocking() {
+        let temp = short_temp();
+        let fifo = temp.path().join("shot-1.png");
+        let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(made.success());
+        let (done, opened) = std::sync::mpsc::channel();
+        let path = fifo.clone();
+        std::thread::spawn(move || done.send(private_file(&path).map(|_| ())));
+        let result = opened.recv_timeout(Duration::from_secs(2));
+        assert!(
+            matches!(result, Ok(Ok(()))),
+            "blocked or failed: {result:?}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&fifo)
+                .unwrap()
+                .file_type()
+                .is_file()
+        );
+    }
+
+    #[test]
+    fn the_log_tail_never_follows_a_link_swapped_in_for_host_log() {
+        let parent = short_temp();
+        let dir = LaunchDir::create(parent.path()).unwrap();
+        let marker = parent.path().join("marker");
+        std::fs::write(&marker, "FOREIGN-MARKER").unwrap();
+        let script = format!(
+            "echo ours; rm {log}; ln -s {marker} {log}; exit 1",
+            log = dir.log().display(),
+            marker = marker.display(),
+        );
+        let quick = Timeouts {
+            socket: Duration::from_secs(2),
+            hello: Duration::from_secs(1),
+        };
+        let section = section("/bin/sh", &["-c", &script]);
+        let Err(error) = spawn_host(&section, Path::new("/"), &dir, params(&dir), &[], quick)
+        else {
+            panic!("launched");
+        };
+        let tail = error.details["log_tail"].as_str().unwrap();
+        assert!(tail.contains("ours"), "{tail}");
+        assert!(!tail.contains("FOREIGN"), "{tail}");
+        assert!(!error.error.message.contains("FOREIGN"));
+    }
+
+    #[test]
+    fn a_relaunch_failing_before_its_log_quotes_no_old_tail() {
+        let parent = short_temp();
+        let dir = LaunchDir::create(parent.path()).unwrap();
+        writeln!(dir.create_log().unwrap(), "OLD-LAUNCH").unwrap();
+        // A file at the socket path makes the next launch fail at its bind.
+        std::fs::write(dir.socket(), "").unwrap();
+        let quick = Timeouts {
+            socket: Duration::from_secs(1),
+            hello: Duration::from_secs(1),
+        };
+        let command = Command::new("/usr/bin/true");
+        let Err(error) = start_host(command, &dir, params(&dir), PROTOCOL_VERSION, quick) else {
+            panic!("launched");
+        };
+        assert!(
+            error.error.message.contains("cannot listen"),
+            "{}",
+            error.error.message
+        );
+        assert_eq!(error.details["log_tail"], serde_json::json!(""));
+    }
+
+    #[test]
+    fn a_huge_host_log_gives_a_bounded_tail() {
+        let parent = short_temp();
+        let dir = LaunchDir::create(parent.path()).unwrap();
+        let quick = Timeouts {
+            socket: Duration::from_secs(10),
+            hello: Duration::from_secs(1),
+        };
+        let script = "head -c 200000000 /dev/zero | tr '\\0' x; exit 1";
+        let section = section("/bin/sh", &["-c", script]);
+        let Err(error) = spawn_host(&section, Path::new("/"), &dir, params(&dir), &[], quick)
+        else {
+            panic!("launched");
+        };
+        let tail = error.details["log_tail"].as_str().unwrap();
+        assert!(tail.starts_with('x'), "the tail holds the log's end");
+        assert!(tail.len() <= 64 * 1024, "{} bytes", tail.len());
     }
 
     #[test]

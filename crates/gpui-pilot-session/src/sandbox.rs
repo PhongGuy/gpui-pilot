@@ -426,12 +426,17 @@ impl Sandbox {
     }
 }
 
-/// Opens `path` for writing as a 0600 file, refusing to follow a link planted in its place.
+/// Creates `path` afresh as an empty 0600 file for writing. A kept dir is the app's to rewrite,
+/// so whatever holds the name (a link, FIFO or file) is unlinked first, never opened; a name
+/// that reappears before the exclusive create is an error.
 fn private_file(path: &Path) -> std::io::Result<File> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
     OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .custom_flags(OFlags::NOFOLLOW.bits() as i32)
         .open(path)
@@ -840,11 +845,18 @@ mod tests {
         let s = Sandbox::new(dir.path(), Output::new(1280, 800, 1.5));
         s.prepare().unwrap();
         let conf = dir.path().join("session.conf");
+        let victim = elsewhere.path().join("victim");
+        std::fs::write(&victim, "theirs").unwrap();
         std::fs::remove_file(&conf).unwrap();
-        std::os::unix::fs::symlink(elsewhere.path().join("victim"), &conf).unwrap();
-        assert!(s.prepare().is_err(), "a linked session.conf is refused");
-        assert!(!elsewhere.path().join("victim").exists());
-        std::fs::remove_file(&conf).unwrap();
+        std::os::unix::fs::symlink(&victim, &conf).unwrap();
+        s.prepare().unwrap();
+        assert!(
+            std::fs::symlink_metadata(&conf)
+                .unwrap()
+                .file_type()
+                .is_file()
+        );
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "theirs");
         let config = s.home().join(".config");
         std::fs::remove_dir_all(&config).unwrap();
         std::os::unix::fs::symlink(elsewhere.path(), &config).unwrap();
@@ -852,6 +864,38 @@ mod tests {
         assert!(error.to_string().contains(".config"), "{error}");
         assert!(!elsewhere.path().join("kxkbrc").exists());
         assert!(!elsewhere.path().join("kwinoutputconfig.json").exists());
+    }
+
+    #[test]
+    fn prepare_replaces_a_fifo_planted_in_a_kept_home() {
+        let dir = tempfile::Builder::new()
+            .prefix("gp-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let s = Sandbox::new(dir.path(), Output::new(1280, 800, 1.5));
+        s.prepare().unwrap();
+        let keymap = s.home().join(".config/kxkbrc");
+        std::fs::remove_file(&keymap).unwrap();
+        let made = Command::new("mkfifo").arg(&keymap).status().unwrap();
+        assert!(made.success());
+        let (done, prepared) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(s.prepare().map_err(|e| e.to_string())));
+        let result = prepared.recv_timeout(std::time::Duration::from_secs(2));
+        assert!(
+            matches!(result, Ok(Ok(()))),
+            "blocked or failed: {result:?}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&keymap)
+                .unwrap()
+                .file_type()
+                .is_file()
+        );
+        assert!(
+            std::fs::read_to_string(&keymap)
+                .unwrap()
+                .contains("altgr-intl")
+        );
     }
 
     fn written(output: Output) -> serde_json::Value {
