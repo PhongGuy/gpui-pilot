@@ -174,7 +174,7 @@ The binary implements `PilotApp` and hands it to `run`:
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use gpui_kit::{App, AssetSource};
+use gpui_kit::{AnyWindowHandle, App, AssetSource, Task};
 use gpui_pilot_host::{Launch, PilotApp};
 
 struct MyApp;
@@ -191,9 +191,9 @@ impl PilotApp for MyApp {
         my_app::init(cx);
     }
 
-    // Open the main window; the pilot decides its size and scale.
-    fn open(&self, launch: &Launch, cx: &mut App) -> anyhow::Result<()> {
-        my_app::open_main_window(&launch.args, cx)
+    // Open the main window and return its open task; the pilot decides its size and scale.
+    fn open(&self, launch: Launch, cx: &mut App) -> Task<anyhow::Result<AnyWindowHandle>> {
+        my_app::open_main_window(launch.args, cx)
     }
 }
 
@@ -210,7 +210,22 @@ fn main() -> ExitCode {
 - `size` and `scale`: the window size in logical pixels and the display scale;
 - `reused`: true when the agent relaunched on kept data (`launch {"keep_data": true}`), so the app should restore what it saved instead of seeding fresh state.
 
-`run` exits 2 when started outside the pilot, 3 on a protocol mismatch and 1 when `open` fails; the server passes the error and the log tail to the agent.
+GPUI opens windows asynchronously since gpui-kit 0.13.0, so `open` returns the window's open task. The host awaits it before its first reply, so work the app does before opening counts toward launch. An `Err`, or a handle to a window that is not open, fails `launch` with `LaunchFailed`. The server's 30 s `Hello` deadline also covers the app's window open, so an open that never resolves fails `launch` with `LaunchFailed` when it expires. An app on the kit's `Root` can use `gpui_kit::open_window`, which resolves to `(AnyWindowHandle, Entity<V>)`.
+
+Porting an app from v0.14.x (gpui-kit 0.12.0) to v0.15.0 (gpui-kit 0.13.0):
+
+```rust
+// Before (v0.14.x, gpui-kit 0.12.0)
+fn open(&self, launch: &Launch, cx: &mut App) -> anyhow::Result<()> {
+    my_app::open_main_window(&launch.args, cx)
+}
+// After (v0.15.0, gpui-kit 0.13.0): return the window's open task
+fn open(&self, launch: Launch, cx: &mut App) -> Task<anyhow::Result<AnyWindowHandle>> {
+    my_app::open_main_window(launch.args, cx)
+}
+```
+
+`run` exits 2 when started outside the pilot, 3 on a protocol mismatch and 1 when `open` fails or resolves to a window that is not open; the server passes the error and the log tail to the agent.
 
 ### Session mode
 

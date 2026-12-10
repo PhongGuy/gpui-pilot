@@ -21,14 +21,16 @@ use gpui_pilot_protocol::{
 use crate::{Pilot, PilotPlatform, settle::settle};
 
 /// What an app provides to be piloted: its assets, its global setup, and its main window.
+/// GPUI opens windows asynchronously, so `open` returns the window's open task.
 pub trait PilotApp: 'static {
     fn assets(&self) -> Option<Arc<dyn AssetSource>>;
     fn init(&self, cx: &mut App);
-    /// Opens the main window; the host awaits the task before answering `Hello`.
+    /// Opens the main window; the host awaits the task before answering `Hello`. An `Err`, or
+    /// a handle to a window that is not open, answers it with `LaunchFailed` and exits 1.
     fn open(&self, launch: Launch, cx: &mut App) -> Task<anyhow::Result<AnyWindowHandle>>;
 }
 
-/// The launch parameters an app's `open` sees, built from the server's `Hello`.
+/// The launch parameters an app's `open` takes by value, built from the server's `Hello`.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct Launch {
