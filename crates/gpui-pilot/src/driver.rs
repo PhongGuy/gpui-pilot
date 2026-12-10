@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::backend::BackendError;
 use crate::bound::cut;
-use crate::config::{Checked, Config, Mode, arg_binds, pin_bind};
+use crate::config::{BindFrom, Checked, Config, Mode, arg_binds, pin_bind};
 use crate::error::ToolError;
 use crate::launch::{
     Host, LaunchDir, Timeouts, app_env, exe_was_replaced, log_tail, private_file, read_span,
@@ -417,7 +417,9 @@ fn session_binds(config: &[String], args: &[String]) -> Result<Vec<Checked>, Too
     let failed = |why: String| ToolError::new(ErrorCode::LaunchFailed, why);
     let mut binds = config
         .iter()
-        .map(|spec| pin_bind(spec).map_err(|why| failed(format!("bind {spec}: {why}"))))
+        .map(|spec| {
+            pin_bind(spec, BindFrom::Config).map_err(|why| failed(format!("bind {spec}: {why}")))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     binds.extend(arg_binds(args).map_err(|why| failed(why).with("field", "args"))?);
     Ok(binds)
@@ -1117,6 +1119,7 @@ mod tests {
         PICK_FAIL_VERSION, PickAnswer, Request,
     };
     use serde_json::json;
+    use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::CommandExt;
 
     #[test]
@@ -1859,6 +1862,48 @@ mod tests {
         let fields = extra.as_object().unwrap().clone();
         value.as_object_mut().unwrap().extend(fields);
         launch(value)
+    }
+
+    #[test]
+    fn session_binds_pin_the_config_binds_then_the_args() {
+        let host = tempfile::tempdir().unwrap();
+        let canonical = host.path().canonicalize().unwrap();
+        let (real, fixtures, out, arg) = (
+            canonical.join("real"),
+            host.path().join("fixtures"),
+            host.path().join("out"),
+            host.path().join("arg"),
+        );
+        for dir in [&real, &out, &arg] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        std::os::unix::fs::symlink(&real, &fixtures).unwrap();
+        let config = [
+            fixtures.display().to_string(),
+            format!("{}:rw", out.display()),
+        ];
+        let binds = session_binds(&config, &[arg.display().to_string()]).unwrap();
+        let summary: Vec<_> = binds
+            .iter()
+            .map(|c| (c.bind.source.clone(), c.bind.dest.clone(), c.bind.writable))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (real.clone(), fixtures.clone(), false),
+                (canonical.join("out"), out.clone(), true),
+                (canonical.join("arg"), arg.clone(), true),
+            ]
+        );
+        for (checked, source) in binds.iter().zip([&real, &out, &arg]) {
+            let meta = std::fs::metadata(source).unwrap();
+            assert_eq!(
+                (&checked.pin.dest, checked.pin.dev, checked.pin.ino),
+                (&checked.bind.dest, meta.dev(), meta.ino()),
+                "{}",
+                source.display()
+            );
+        }
     }
 
     #[test]

@@ -207,17 +207,25 @@ pub(crate) fn arg_binds(args: &[String]) -> Result<Vec<Checked>, String> {
             let spec = format!("{arg}:rw");
             check_bind(&spec)
                 .and_then(|()| check_arg_path(Path::new(arg)))
-                .and_then(|()| pin_bind(&spec))
+                .and_then(|()| pin_bind(&spec, BindFrom::Arg))
                 .and_then(|checked| check_arg_path(&checked.bind.source).map(|()| checked))
                 .map_err(|why| format!("launch arg {arg} cannot be bound: {why}"))
         })
         .collect()
 }
 
+/// Where a bind came from: agent-chosen args follow stricter rules than the config.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BindFrom {
+    Config,
+    Arg,
+}
+
 /// `spec` (`path` or `path:rw`) fixed to the inode its path names now: bwrap mounts that
 /// inode's real path, checked again by `check_bind`, at `path`, and the agent expects its
-/// device and inode there. Err when the path cannot be opened or its real path is refused.
-pub(crate) fn pin_bind(spec: &str) -> Result<Checked, String> {
+/// device and inode there. Err when the path cannot be opened or its real path is refused,
+/// and for an arg when the inode is a socket or a device.
+pub(crate) fn pin_bind(spec: &str, from: BindFrom) -> Result<Checked, String> {
     let (path, writable) = match spec.strip_suffix(":rw") {
         Some(path) => (path, true),
         None => (spec, false),
@@ -235,6 +243,17 @@ pub(crate) fn pin_bind(spec: &str) -> Result<Checked, String> {
     let meta = std::fs::File::from(fd)
         .metadata()
         .map_err(|e| format!("cannot read it: {e}"))?;
+    // The type comes from the pinned inode itself, so no later swap of the path can hide it;
+    // the path checks in `check_arg_path` stay as a backstop.
+    let kind = meta.file_type();
+    if from == BindFrom::Arg {
+        if kind.is_socket() {
+            return Err("it is a Unix socket".into());
+        }
+        if kind.is_char_device() || kind.is_block_device() {
+            return Err("it is a device or kernel interface".into());
+        }
+    }
     let real_spec = real.to_str().ok_or("its real path is not UTF-8")?;
     check_bind(real_spec)?;
     let mut bind = Bind::at(&real, path);
@@ -261,6 +280,7 @@ fn check_arg_path(path: &Path) -> Result<(), String> {
     if socket(&real) {
         return Err("it is a Unix socket".into());
     }
+    // Never race-free: a socket can be made inside the folder after it is mounted.
     if real.is_dir() {
         let entries = std::fs::read_dir(&real).map_err(|e| format!("cannot list it: {e}"))?;
         for entry in entries {
@@ -567,6 +587,21 @@ mod tests {
         let checked = arg_binds(std::slice::from_ref(&arg)).unwrap();
         assert_eq!(checked.len(), 1);
         assert_eq!(checked[0].bind.dest, plain.path());
+    }
+
+    #[test]
+    fn an_arg_pin_refuses_a_socket_by_its_descriptor() {
+        let sockets = tempfile::tempdir().unwrap();
+        let socket = sockets.path().join("agent.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        // The pin is the last word: a path check that saw a plain file must not let it through.
+        let spec = format!("{}:rw", socket.display());
+        let error = pin_bind(&spec, BindFrom::Arg).unwrap_err();
+        assert!(error.contains("Unix socket"), "{error}");
+        assert!(
+            pin_bind(&spec, BindFrom::Config).is_ok(),
+            "config binds keep their rules"
+        );
     }
 
     #[test]
