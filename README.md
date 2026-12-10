@@ -75,14 +75,14 @@ The sandbox holds only the launch's own folder, the app binary itself, the gpui-
 
 The server and host agree on a protocol version in their first message. This release speaks protocol 16. The server still launches hosts back to protocol 7: it retries at the version the host names and answers `Unsupported` for the features an older host lacks (`compose` needs 16, `hold` and `release` on `key` need 15, `hold` on `drag` and its continuation need 14, `appearance: light` on `launch` and `fail` on `pick_file` need 13, `a11y` on `frames` 12, `resize` 11, `drop` 10, a right or middle `drag` 9, `modifiers` on `click` and `drag` 8). To use a newer feature, move the app's `gpui-pilot-host` to the matching tag and rebuild the pilot binary.
 
-Releases are git tags with a semver version, for example `v0.12.0`. Each release's host is built against one gpui-kit version: v0.1.0 against gpui-kit 0.7.1, v0.2.0 and v0.3.0 against 0.9.0, v0.3.1 to v0.5.0 against 0.9.1, v0.6.0 against 0.10.0, v0.7.0 to v0.10.0 against 0.11.0, and v0.11.0 to v0.14.3 against 0.12.0. A move to a new gpui-kit is a minor version, since the app has to move with it. v0.1.0 to v0.8.1 speak protocol 11, v0.9.0 to v0.9.6 speak 12, v0.10.0 and v0.11.0 speak 13, v0.12.0 and v0.12.1 speak 14, v0.13.0 speaks 15, and v0.14.0 to v0.14.3 speak 16. The server launches hosts back to protocol 7, so the newest installed server drives apps pinned to any of these tags; an older server cannot drive a newer host. A host newer than the server is refused with `ProtocolMismatch`; since v0.9.5 its message tells you to restart (reconnect) the MCP server or install the host's tag, while an older server passes on the host's own refusal, which only names both versions. A host older than protocol 7 is refused with `ProtocolMismatch` telling you to move the app's `gpui-pilot-host` to a newer tag.
+Releases are git tags with a semver version, for example `v0.12.0`. Each release's host is built against one gpui-kit version: v0.1.0 against gpui-kit 0.7.1, v0.2.0 and v0.3.0 against 0.9.0, v0.3.1 to v0.5.0 against 0.9.1, v0.6.0 against 0.10.0, v0.7.0 to v0.10.0 against 0.11.0, v0.11.0 to v0.14.3 against 0.12.0, and v0.15.0 against 0.13.0. A move to a new gpui-kit is a minor version, since the app has to move with it. v0.1.0 to v0.8.1 speak protocol 11, v0.9.0 to v0.9.6 speak 12, v0.10.0 and v0.11.0 speak 13, v0.12.0 and v0.12.1 speak 14, v0.13.0 speaks 15, and v0.14.0 to v0.15.0 speak 16. The server launches hosts back to protocol 7, so the newest installed server drives apps pinned to any of these tags; an older server cannot drive a newer host. A host newer than the server is refused with `ProtocolMismatch`; since v0.9.5 its message tells you to restart (reconnect) the MCP server or install the host's tag, while an older server passes on the host's own refusal, which only names both versions. A host older than protocol 7 is refused with `ProtocolMismatch` telling you to move the app's `gpui-pilot-host` to a newer tag.
 
 ## Requirements
 
 - Linux. The host builds on GPUI's Linux platform, and the server uses Unix sockets and Linux namespaces. macOS and Windows are not supported.
-- Rust 1.100 or newer (gpui-kit 0.12.0 needs it).
+- Rust 1.100 or newer (the pinned toolchain).
 - A GPU that GPUI's wgpu renderer can use, plus the system libraries GPUI needs on Linux. Headless mode renders on the GPU even with no display.
-- An app on gpui-kit 0.12.0, the version the host pins (or an older host tag for an older gpui-kit; see above).
+- An app on gpui-kit 0.13.0, the version the host pins (or an older host tag for an older gpui-kit; see above).
 - For session mode, also:
   - `bwrap` (bubblewrap), with unprivileged user namespaces enabled;
   - `kwin_wayland` (KDE Plasma 6) and `dbus-run-session`;
@@ -95,7 +95,7 @@ Releases are git tags with a semver version, for example `v0.12.0`. Each release
 ## Install the server
 
 ```sh
-cargo install --locked --git https://github.com/PhongGuy/gpui-pilot --tag v0.14.3 gpui-pilot
+cargo install --locked --git https://github.com/PhongGuy/gpui-pilot --tag v0.15.0 gpui-pilot
 ```
 
 This installs `gpui-pilot` into `~/.cargo/bin`. `gpui-pilot mcp` (or `gpui-pilot` with no argument) serves MCP over stdio, and `gpui-pilot --version` prints the installed version.
@@ -159,8 +159,8 @@ publish = false
 
 [dependencies]
 my-app = { path = "../../crates/my-app" }
-gpui-kit = "=0.12.0"
-gpui-pilot-host = { git = "https://github.com/PhongGuy/gpui-pilot", tag = "v0.14.3" }
+gpui-kit = "=0.13.0"
+gpui-pilot-host = { git = "https://github.com/PhongGuy/gpui-pilot", tag = "v0.15.0" }
 anyhow = "1"
 
 # Optional: optimised dependencies make the app much faster under the pilot.
@@ -345,7 +345,7 @@ printf '%s\n' 'launch {"mode": "headless"}' \
 - In session mode an app whose large accessibility tree moves every frame (about 1000 panning canvas shapes in a debug build, about 4000 in an optimised one) leaves its accessibility thread behind and its memory grows while the motion lasts. Tree reads (`tree`, `wait`, id targets) answer `Timeout` until the motion stops, so use point targets and screenshots while it moves. The AT-SPI registry may stop listing such an app; the pilot finds it by its pid and reads it again as soon as it answers. When several accessibility connections share that pid, tree reads also answer `Timeout`, until the registry lists the app again; `NotRunning` still means no connection with the pid exists.
 - Headless mode shares the host's network; use session mode with `none` or `pasta` when the app must not reach it.
 - `frames` numbers are only meaningful when the app's dependencies are built optimised.
-- The host pins gpui-kit 0.12.0; an app on another gpui-kit version needs a host release built for that version.
+- The host pins gpui-kit 0.13.0; an app on another gpui-kit version needs a host release built for that version.
 
 ## Contributing
 
