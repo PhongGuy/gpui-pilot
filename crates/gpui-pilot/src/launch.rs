@@ -1275,6 +1275,48 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn a_host_that_connects_but_never_answers_hello_is_launch_failed() {
+        let parent = short_temp();
+        let dir = LaunchDir::create(parent.path()).unwrap();
+        let pid_file = parent.path().join("pid");
+        // Stands in for an app whose open task never resolves: connected, silent.
+        let script = "import os, socket, time\n\
+                      open(os.environ['PID_FILE'], 'w').write(str(os.getpid()))\n\
+                      s = socket.socket(socket.AF_UNIX)\n\
+                      s.connect(os.environ['GPUI_PILOT_SOCKET'])\n\
+                      time.sleep(30)\n";
+        let mut command = Command::new("/usr/bin/python3");
+        command
+            .args(["-c", script])
+            .env("GPUI_PILOT_SOCKET", dir.socket())
+            .env("PID_FILE", &pid_file);
+        let quick = Timeouts {
+            socket: Duration::from_secs(5),
+            hello: Duration::from_millis(500),
+        };
+        let started = Instant::now();
+        let Err(error) = start_host(command, &dir, params(&dir), PROTOCOL_VERSION, quick) else {
+            panic!("a silent host launched");
+        };
+        assert_eq!(error.code(), ErrorCode::LaunchFailed);
+        assert!(
+            error.error.message.contains("stage hello: no reply within"),
+            "{}",
+            error.error.message
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        assert!(
+            !Path::new(&format!("/proc/{}", pid.trim())).exists(),
+            "the silent host was killed and reaped"
+        );
+    }
+
     fn params(dir: &LaunchDir) -> LaunchParams {
         LaunchParams::new(640.0, 400.0, 1.0, dir.data(), Vec::new())
     }
