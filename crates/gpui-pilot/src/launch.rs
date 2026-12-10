@@ -21,7 +21,7 @@ use rustix::fs::OFlags;
 use rustix::process::{Pid, Signal, getuid, kill_process_group};
 
 use crate::backend::{Backend, BackendError};
-use crate::config::ModeConfig;
+use crate::config::{Checked, ModeConfig};
 use crate::error::ToolError;
 
 /// Lines of build or host output a failure reports.
@@ -499,13 +499,15 @@ pub(crate) fn host_command(
     command
 }
 
-/// `exe session-agent [--env K=V].. -- <root/binary> <section.args>..` wrapped by a `Sandbox`
-/// on `dir` with `output`, `network` and pasta's `host_ports`. Binds: `exe` and the binary read-only, then each
-/// `section.binds` entry through `Bind::parse`, then `dir.pick_in()` read-only and
-/// `dir.pick_out()` writable. Vars: `GPUI_PILOT_SOCKET=dir.socket()`. `Sandbox::prepare` runs here.
+/// `exe session-agent [--env K=V].. [--pin DEV:INO:/PATH].. -- <root/binary> <section.args>..`
+/// wrapped by a `Sandbox` on `dir` with `output`, `network` and pasta's `host_ports`. Binds:
+/// `exe` and the binary read-only, then each of `binds` (its pin passed as `--pin`), then
+/// `dir.pick_in()` read-only and `dir.pick_out()` writable. Vars:
+/// `GPUI_PILOT_SOCKET=dir.socket()`. `Sandbox::prepare` runs here.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn session_command(
     section: &ModeConfig,
+    binds: &[Checked],
     root: &Path,
     dir: &LaunchDir,
     exe: &Path,
@@ -522,7 +524,7 @@ pub(crate) fn session_command(
     // the same file inside; files the server adds later still show inside.
     sandbox.binds = [Bind::ro(exe), Bind::ro(&binary)]
         .into_iter()
-        .chain(section.binds.iter().map(|spec| Bind::parse(spec)))
+        .chain(binds.iter().map(|checked| checked.bind.clone()))
         .chain([Bind::ro(dir.pick_in()), Bind::rw(dir.pick_out())])
         .collect();
     sandbox.vars = vec![(
@@ -535,6 +537,10 @@ pub(crate) fn session_command(
     for (key, value) in env {
         args.push("--env".into());
         args.push(format!("{key}={value}").into());
+    }
+    for checked in binds {
+        args.push("--pin".into());
+        args.push(checked.pin.to_arg());
     }
     args.push("--".into());
     args.push(binary.into_os_string());
@@ -1479,14 +1485,21 @@ pub(crate) mod tests {
         let section = ModeConfig {
             binary: "target/debug/demo".into(),
             args: vec!["--flag".into()],
-            binds: vec!["/srv/fixtures".into()],
             ..ModeConfig::default()
         };
+        // A checked bind mounts its real source at the configured path and pins its inode.
+        let mut fixtures = Bind::at("/srv/real", "/srv/fixtures");
+        fixtures.writable = false;
+        let binds = [Checked {
+            bind: fixtures,
+            pin: gpui_pilot_session::sandbox::Pinned::new("/srv/fixtures", 36, 7),
+        }];
         let env = [("PILOT_DEMO_GREETING".to_owned(), "hi".to_owned())];
         let output = gpui_pilot_session::sandbox::Output::new(1280, 800, 1.5);
         let network = gpui_pilot_session::sandbox::Network::None;
         let command = session_command(
             &section,
+            &binds,
             Path::new("/repo"),
             &dir,
             Path::new("/bin/gpui-pilot"),
@@ -1506,6 +1519,8 @@ pub(crate) mod tests {
             "session-agent",
             "--env",
             "PILOT_DEMO_GREETING=hi",
+            "--pin",
+            "36:7:/srv/fixtures",
             "--",
             "/repo/target/debug/demo",
             "--flag",
@@ -1518,7 +1533,10 @@ pub(crate) mod tests {
             "/repo/target/debug/demo",
             "/repo/target/debug/demo"
         ]));
-        assert!(runs(&["--ro-bind", "/srv/fixtures", "/srv/fixtures"]));
+        assert!(
+            runs(&["--ro-bind", "/srv/real", "/srv/fixtures"]),
+            "{args:?}"
+        );
         let pick_in = dir.pick_in().display().to_string();
         assert!(runs(&["--ro-bind", &pick_in, &pick_in]), "{args:?}");
         let pick_out = dir.pick_out().display().to_string();

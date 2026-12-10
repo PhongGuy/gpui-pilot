@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::backend::BackendError;
 use crate::bound::cut;
-use crate::config::{Config, Mode, arg_binds};
+use crate::config::{Checked, Config, Mode, arg_binds, pin_bind};
 use crate::error::ToolError;
 use crate::launch::{
     Host, LaunchDir, Timeouts, app_env, exe_was_replaced, log_tail, private_file, read_span,
@@ -61,6 +61,9 @@ pub(crate) struct Driver {
     /// Every text `type` redacted (or sent in a call that failed), scrubbed from later replies
     /// until the next `launch`, since an app may echo it (a plain input's value in `tree`).
     secrets: Vec<String>,
+    /// Runs between a session launch's first arg check and closing the old app.
+    #[cfg(test)]
+    after_arg_check: Option<Box<dyn FnMut() + Send>>,
 }
 
 /// Fields drop in declaration order: the host's process group is killed and reaped before
@@ -408,6 +411,18 @@ fn wait_for_exit(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
     }
 }
 
+/// The config's binds then the launch args' binds, each pinned to the inode it names now.
+/// `LaunchFailed` naming the bind (or the arg, with field `args`) when one is now refused.
+fn session_binds(config: &[String], args: &[String]) -> Result<Vec<Checked>, ToolError> {
+    let failed = |why: String| ToolError::new(ErrorCode::LaunchFailed, why);
+    let mut binds = config
+        .iter()
+        .map(|spec| pin_bind(spec).map_err(|why| failed(format!("bind {spec}: {why}"))))
+        .collect::<Result<Vec<_>, _>>()?;
+    binds.extend(arg_binds(args).map_err(|why| failed(why).with("field", "args"))?);
+    Ok(binds)
+}
+
 impl Driver {
     /// `root` holds `gpui-pilot.toml`; launch directories go under `temp`.
     pub fn new(root: PathBuf, temp: PathBuf, timeouts: Timeouts) -> Driver {
@@ -419,6 +434,8 @@ impl Driver {
             running: None,
             kept: None,
             secrets: Vec::new(),
+            #[cfg(test)]
+            after_arg_check: None,
         }
     }
 
@@ -530,12 +547,15 @@ impl Driver {
         }
         // Checked before `replace` closes anything, so a refused path never costs the running
         // app; it needs no config. Session args naming host paths are bound read-write.
-        let extra_binds = match args.mode {
-            Mode::Session => arg_binds(&args.args).map_err(|why| {
+        if args.mode == Mode::Session {
+            arg_binds(&args.args).map_err(|why| {
                 ToolError::new(ErrorCode::InvalidArgument, why).with("field", "args")
-            })?,
-            _ => Vec::new(),
-        };
+            })?;
+        }
+        #[cfg(test)]
+        if let Some(hook) = &mut self.after_arg_check {
+            hook();
+        }
         if let Some(running) = &self.running {
             if !args.replace {
                 return Err(ToolError::new(
@@ -561,9 +581,6 @@ impl Driver {
                 "`host_ports` needs session mode with `network: pasta`",
             ));
         }
-        let mut bound = section.clone();
-        bound.binds.extend(extra_binds);
-        let section = &bound;
         if network != explicit {
             preflight(&self.tool_path, network)?;
         }
@@ -583,6 +600,12 @@ impl Driver {
             run_build(&section.build, &project)?
         } else {
             Duration::ZERO
+        };
+        // Checked again once the old app is gone and the build done, each source fixed to the
+        // inode checked now; the agent refuses a bind naming another inode once mounted.
+        let binds = match args.mode {
+            Mode::Session => session_binds(&section.binds, &args.args)?,
+            _ => Vec::new(),
         };
         // Session dirs always sit under /tmp so the private runtime path stays short enough for
         // KIO's socket names, whatever TMPDIR is.
@@ -649,6 +672,7 @@ impl Driver {
                 }
                 let command = session_command(
                     section,
+                    &binds,
                     &project,
                     &dir,
                     &exe,
@@ -692,7 +716,8 @@ impl Driver {
         // A relaunch may name different paths, so the stage is always rebuilt from this
         // launch's binds, numbering picks on from the kept one.
         let stage = (args.mode == Mode::Session).then(|| {
-            let stage = Stage::new(&dir, &section.binds);
+            let mounts: Vec<_> = binds.iter().map(|checked| checked.bind.clone()).collect();
+            let stage = Stage::new(&dir, &mounts);
             match &kept_stage {
                 Some(kept) => stage.continue_from(kept),
                 None => stage,
@@ -1834,6 +1859,40 @@ mod tests {
         let fields = extra.as_object().unwrap().clone();
         value.as_object_mut().unwrap().extend(fields);
         launch(value)
+    }
+
+    #[test]
+    fn a_session_arg_swapped_while_the_old_app_closes_is_refused() {
+        if std::env::var_os("GPUI_PILOT_SESSION_TESTS").as_deref() != Some("1".as_ref()) {
+            eprintln!(
+                "skipped: set GPUI_PILOT_SESSION_TESTS=1 (the session preflight needs bwrap)"
+            );
+            return;
+        }
+        let (mut driver, root) = fixture(Some("[session]\nbinary = \"/usr/bin/true\"\n"));
+        hold(&mut driver, "/usr/bin/sleep", &["60"], Mode::Session);
+        let real = root.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let arg = root.path().join("arg");
+        std::os::unix::fs::symlink(&real, &arg).unwrap();
+        // The first check passes; then the arg turns into a path the check refuses.
+        let swapped = arg.clone();
+        driver.after_arg_check = Some(Box::new(move || {
+            std::fs::remove_file(&swapped).unwrap();
+            std::os::unix::fs::symlink("/run", &swapped).unwrap();
+        }));
+        let error = driver
+            .launch(launch(json!({
+                "mode": "session", "replace": true, "args": [arg],
+            })))
+            .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::LaunchFailed, "{error:?}");
+        assert_eq!(error.details["field"], json!("args"));
+        let message = &error.error.message;
+        assert!(
+            message.contains(&arg.display().to_string()) && message.contains("cannot be bound"),
+            "{message}"
+        );
     }
 
     #[test]

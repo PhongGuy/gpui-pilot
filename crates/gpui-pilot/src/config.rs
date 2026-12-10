@@ -2,9 +2,12 @@
 
 use crate::error::ToolError;
 use gpui_pilot_protocol::{ErrorCode, REFRESH_RATES_HZ};
+use gpui_pilot_session::sandbox::{Bind, Pinned};
+use rustix::fs::OFlags;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::os::unix::fs::FileTypeExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) const CONFIG_FILE: &str = "gpui-pilot.toml";
@@ -187,20 +190,59 @@ fn absolute_bind(root: &Path, spec: &str) -> Result<String, String> {
     Ok(format!("{joined}{rw}"))
 }
 
-/// Bind specs (`<arg>:rw`) for each arg that is an absolute path to an existing file or
-/// directory; other args yield none. Err names the arg and why when `check_bind` or the
-/// stricter agent-arg rules (`check_arg_path`) refuse it.
-pub(crate) fn arg_binds(args: &[String]) -> Result<Vec<String>, String> {
+/// A bind as checked: what bwrap mounts and the inode the agent expects at its dest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Checked {
+    pub bind: Bind,
+    pub pin: Pinned,
+}
+
+/// A writable bind for each arg that is an absolute path to an existing file or directory;
+/// other args yield none. Err names the arg and why when `check_bind` or the stricter
+/// agent-arg rules (`check_arg_path`) refuse it.
+pub(crate) fn arg_binds(args: &[String]) -> Result<Vec<Checked>, String> {
     args.iter()
         .filter(|arg| Path::new(arg).is_absolute() && Path::new(arg).exists())
         .map(|arg| {
             let spec = format!("{arg}:rw");
             check_bind(&spec)
                 .and_then(|()| check_arg_path(Path::new(arg)))
-                .map(|()| spec)
+                .and_then(|()| pin_bind(&spec))
+                .and_then(|checked| check_arg_path(&checked.bind.source).map(|()| checked))
                 .map_err(|why| format!("launch arg {arg} cannot be bound: {why}"))
         })
         .collect()
+}
+
+/// `spec` (`path` or `path:rw`) fixed to the inode its path names now: bwrap mounts that
+/// inode's real path, checked again by `check_bind`, at `path`, and the agent expects its
+/// device and inode there. Err when the path cannot be opened or its real path is refused.
+pub(crate) fn pin_bind(spec: &str) -> Result<Checked, String> {
+    let (path, writable) = match spec.strip_suffix(":rw") {
+        Some(path) => (path, true),
+        None => (spec, false),
+    };
+    // One O_PATH descriptor names a single inode, so its stat and its real path agree even
+    // when the path is swapped meanwhile.
+    let fd = rustix::fs::open(
+        path,
+        OFlags::PATH | OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|e| format!("cannot open it: {e}"))?;
+    let real = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+        .map_err(|e| format!("cannot resolve it: {e}"))?;
+    let meta = std::fs::File::from(fd)
+        .metadata()
+        .map_err(|e| format!("cannot read it: {e}"))?;
+    let real_spec = real.to_str().ok_or("its real path is not UTF-8")?;
+    check_bind(real_spec)?;
+    let mut bind = Bind::at(&real, path);
+    bind.writable = writable;
+    Ok(Checked {
+        bind,
+        pin: Pinned::new(path, meta.dev(), meta.ino()),
+    })
 }
 
 /// Kernel interfaces an agent-chosen arg must never bind, lexically or once resolved.
@@ -483,13 +525,12 @@ mod tests {
             file.display().to_string(),
         ]
         .into();
-        assert_eq!(
-            arg_binds(&args).unwrap(),
-            vec![
-                format!("{}:rw", dir.path().display()),
-                format!("{}:rw", file.display())
-            ]
-        );
+        let dests: Vec<PathBuf> = arg_binds(&args)
+            .unwrap()
+            .into_iter()
+            .map(|checked| checked.bind.dest)
+            .collect();
+        assert_eq!(dests, vec![dir.path().to_owned(), file]);
         let uid = rustix::process::getuid().as_raw();
         let mut refused_paths = vec!["/".to_owned(), "/tmp".to_owned(), "/run".to_owned()];
         let user_run = format!("/run/user/{uid}");
@@ -523,9 +564,37 @@ mod tests {
         let plain = tempfile::tempdir().unwrap();
         std::fs::write(plain.path().join("a.yml"), "x").unwrap();
         let arg = plain.path().display().to_string();
+        let checked = arg_binds(std::slice::from_ref(&arg)).unwrap();
+        assert_eq!(checked.len(), 1);
+        assert_eq!(checked[0].bind.dest, plain.path());
+    }
+
+    #[test]
+    fn arg_binds_mount_the_canonical_source_at_the_args_own_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let file = real.join("a.yml");
+        std::fs::write(&file, "x").unwrap();
+        let args = [link.display().to_string(), file.display().to_string()];
+        let checked = arg_binds(&args).unwrap();
+        let canonical = std::fs::canonicalize(&real).unwrap();
+        let stat = |path: &Path| {
+            let meta = std::fs::metadata(path).unwrap();
+            (meta.dev(), meta.ino())
+        };
+        // The app's argv names `link`, so it stays the dest; bwrap mounts the checked target.
         assert_eq!(
-            arg_binds(std::slice::from_ref(&arg)).unwrap(),
-            vec![format!("{arg}:rw")]
+            checked[0].bind,
+            Bind::at(&canonical, &link),
+            "a symlinked arg binds its target"
         );
+        let (dev, ino) = stat(&real);
+        assert_eq!(checked[0].pin, Pinned::new(&link, dev, ino));
+        assert_eq!(checked[1].bind, Bind::at(canonical.join("a.yml"), &file));
+        let (dev, ino) = stat(&file);
+        assert_eq!(checked[1].pin, Pinned::new(&file, dev, ino));
     }
 }

@@ -38,18 +38,15 @@ enum Plan {
 }
 
 impl Stage {
-    /// `binds` are the session section's specs in config syntax (`path` or `path:rw`).
-    pub fn new(dir: &LaunchDir, binds: &[String]) -> Stage {
+    /// `binds` are the launch's extra binds, as mounted.
+    pub fn new(dir: &LaunchDir, binds: &[Bind]) -> Stage {
         let both = |path: PathBuf| {
             let canonical = fs::canonicalize(&path).ok().filter(|real| *real != path);
             [Some(path), canonical].into_iter().flatten()
         };
         let mounts = [(dir.path().to_owned(), true)]
             .into_iter()
-            .chain(binds.iter().map(|spec| {
-                let bind = Bind::parse(spec);
-                (bind.dest, bind.writable)
-            }))
+            .chain(binds.iter().map(|bind| (bind.dest.clone(), bind.writable)))
             .chain([(dir.pick_in(), false), (dir.pick_out(), true)]);
         let roots: Vec<(PathBuf, bool)> = mounts
             .flat_map(|(path, writable)| both(path).map(move |p| (p, writable)))
@@ -315,7 +312,7 @@ mod tests {
         let dir = LaunchDir::create(parent.path()).unwrap();
         std::fs::create_dir_all(dir.pick_in()).unwrap();
         std::fs::create_dir_all(dir.pick_out()).unwrap();
-        let binds: Vec<String> = binds.iter().map(|b| b.to_string()).collect();
+        let binds: Vec<Bind> = binds.iter().map(|spec| Bind::parse(spec)).collect();
         (Stage::new(&dir, &binds), dir, parent)
     }
 
