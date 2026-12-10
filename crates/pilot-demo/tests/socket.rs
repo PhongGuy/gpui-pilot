@@ -370,3 +370,67 @@ fn a_frame_the_host_cannot_read_gets_an_error_reply_and_the_session_goes_on() {
         Some(0)
     );
 }
+
+#[test]
+fn a_failing_open_is_launch_failed_with_the_apps_message_and_exit_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = spawn_host(dir.path());
+    let launch = LaunchParams::new(
+        640.0,
+        400.0,
+        1.0,
+        dir.path().join("data"),
+        vec!["--fail-open".into()],
+    );
+    let outcome = call(
+        &mut host,
+        1,
+        Request::Hello {
+            version: PROTOCOL_VERSION,
+            launch,
+        },
+    );
+    let Outcome::Err(error) = outcome else {
+        panic!("the open failed but hello succeeded: {outcome:?}");
+    };
+    assert_eq!(error.code, ErrorCode::LaunchFailed);
+    assert!(
+        error.message.contains("open failed as --fail-open asked"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        exit_within(&mut host, Duration::from_secs(10)).code(),
+        Some(1)
+    );
+}
+
+#[test]
+fn an_open_resolving_to_a_closed_window_is_launch_failed_and_exit_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = spawn_host(dir.path());
+    let launch = LaunchParams::new(
+        640.0,
+        400.0,
+        1.0,
+        dir.path().join("data"),
+        vec!["--open-closed".into()],
+    );
+    let outcome = call(
+        &mut host,
+        1,
+        Request::Hello {
+            version: PROTOCOL_VERSION,
+            launch,
+        },
+    );
+    let Outcome::Err(error) = outcome else {
+        panic!("the window was closed but hello succeeded: {outcome:?}");
+    };
+    assert_eq!(error.code, ErrorCode::LaunchFailed);
+    assert!(error.message.contains("not open"), "{}", error.message);
+    assert_eq!(
+        exit_within(&mut host, Duration::from_secs(10)).code(),
+        Some(1)
+    );
+}

@@ -21,7 +21,7 @@ use gpui_kit::{
     AnyWindowHandle, App, Bounds, DragMoveEvent, ElementId, Entity, ExternalPaths, GlobalElementId,
     InspectorElementId, Interactivity, KeyDownEvent, KeyUpEvent, LayoutId, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, PathPromptOptions, Pixels,
-    PromptLevel, Role, ScrollDelta, ScrollEvent, Subscription, Task, TestSupportExt as _,
+    PromptLevel, QuitMode, Role, ScrollDelta, ScrollEvent, Subscription, Task, TestSupportExt as _,
     UniformListScrollHandle, Window, WindowAppearance, WindowDecorations, WindowHandle,
     WindowOptions, accesskit, canvas, div, fill, point, px, rgb, size, uniform_list,
 };
@@ -1888,14 +1888,25 @@ impl gpui_pilot_host::PilotApp for Demo {
     /// shows data reuse on `--show-data` and the appearance on `--show-appearance`, shows only
     /// the long list on `--list`, only the popover fixture on `--popover`, only the context menu
     /// fixture on `--context-menu`, only the compose fixture on `--compose`, and the canvas
-    /// fixture on `--board`.
+    /// fixture on `--board`. `--fail-open` fails the open without a window, and `--open-closed`
+    /// removes the window before resolving to its stale handle.
     fn open(
         &self,
         launch: gpui_pilot_host::Launch,
         cx: &mut App,
     ) -> Task<anyhow::Result<AnyWindowHandle>> {
+        if launch.args.iter().any(|arg| arg == "--fail-open") {
+            return Task::ready(Err(anyhow::anyhow!(
+                "pilot-demo: open failed as --fail-open asked"
+            )));
+        }
+        let open_closed = launch.args.iter().any(|arg| arg == "--open-closed");
         let greeting = std::env::var("PILOT_DEMO_GREETING").ok();
         cx.spawn(async move |cx| {
+            if open_closed {
+                // Removing the last window would otherwise quit the app before its Hello.
+                cx.update(|cx| cx.set_quit_mode(QuitMode::Explicit));
+            }
             let (handle, demo) = cx.update(open).await?;
             cx.update(|cx| {
                 if launch.args.iter().any(|arg| arg == "--guard-close") {
@@ -1920,6 +1931,13 @@ impl gpui_pilot_host::PilotApp for Demo {
                 });
                 anyhow::Ok(())
             })?;
+            if open_closed {
+                cx.update(|cx| handle.update(cx, |_, window, _| window.remove_window()))?;
+                // GPUI drops a removed window at the end of the next frame.
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+            }
             Ok(handle.into())
         })
     }
