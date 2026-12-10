@@ -434,3 +434,50 @@ fn an_open_resolving_to_a_closed_window_is_launch_failed_and_exit_one() {
         Some(1)
     );
 }
+
+#[test]
+fn hello_waits_for_an_open_that_resolves_late() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = spawn_host(dir.path());
+    let mut launch = LaunchParams::new(
+        640.0,
+        400.0,
+        1.0,
+        dir.path().join("data"),
+        vec!["--open-delay-ms".into(), "2000".into()],
+    );
+    launch.settle_ms = 3000;
+    // Longer than the host's own start and settle, so only a waited-for open reaches it.
+    let started = Instant::now();
+    let hello = Request::Hello {
+        version: PROTOCOL_VERSION,
+        launch,
+    };
+    let Outcome::Ok(Reply::Hello { settled, .. }) = call(&mut host, 1, hello) else {
+        panic!("hello failed");
+    };
+    assert!(
+        started.elapsed() >= Duration::from_millis(2000),
+        "hello came before the delayed open"
+    );
+    assert!(settled);
+    let tree = Request::Tree {
+        within: None,
+        wait_for: None,
+        timeout_ms: 0,
+        settle_ms: 0,
+    };
+    let Outcome::Ok(Reply::Tree { nodes, .. }) = call(&mut host, 2, tree) else {
+        panic!("tree failed");
+    };
+    let count = Segment::Str("count".into());
+    assert!(
+        nodes.iter().any(|n| n.path.last() == Some(&count)),
+        "the first tree holds the opened demo"
+    );
+    assert!(matches!(
+        call(&mut host, 3, Request::Close),
+        Outcome::Ok(Reply::Closed)
+    ));
+    assert!(exit_within(&mut host, Duration::from_secs(10)).success());
+}

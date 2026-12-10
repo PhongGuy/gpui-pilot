@@ -1889,7 +1889,8 @@ impl gpui_pilot_host::PilotApp for Demo {
     /// the long list on `--list`, only the popover fixture on `--popover`, only the context menu
     /// fixture on `--context-menu`, only the compose fixture on `--compose`, and the canvas
     /// fixture on `--board`. `--fail-open` fails the open without a window, and `--open-closed`
-    /// removes the window before resolving to its stale handle.
+    /// removes the window before resolving to its stale handle; `--open-delay-ms <n>` waits
+    /// `n` ms before opening.
     fn open(
         &self,
         launch: gpui_pilot_host::Launch,
@@ -1901,8 +1902,18 @@ impl gpui_pilot_host::PilotApp for Demo {
             )));
         }
         let open_closed = launch.args.iter().any(|arg| arg == "--open-closed");
+        let open_delay = launch
+            .args
+            .windows(2)
+            .find(|pair| pair[0] == "--open-delay-ms")
+            .and_then(|pair| pair[1].parse::<u64>().ok());
         let greeting = std::env::var("PILOT_DEMO_GREETING").ok();
         cx.spawn(async move |cx| {
+            if let Some(ms) = open_delay {
+                cx.background_executor()
+                    .timer(Duration::from_millis(ms))
+                    .await;
+            }
             if open_closed {
                 // Removing the last window would otherwise quit the app before its Hello.
                 cx.update(|cx| cx.set_quit_mode(QuitMode::Explicit));
