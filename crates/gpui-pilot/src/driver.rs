@@ -1056,7 +1056,11 @@ const SHOT_SLACK: u64 = 1 << 20;
 /// `SHOT_SLACK`, starting with the PNG signature. Anything else is an error message.
 fn read_shot(file: &File, w: u32, h: u32) -> Result<Vec<u8>, String> {
     let meta = file.metadata().map_err(|e| e.to_string())?;
-    let bound = u64::from(w) * u64::from(h) * 4 + SHOT_SLACK;
+    // The reply's size is the backend's word, so the bound saturates instead of overflowing.
+    let bound = u64::from(w)
+        .saturating_mul(u64::from(h))
+        .saturating_mul(4)
+        .saturating_add(SHOT_SLACK);
     if !meta.file_type().is_file() || meta.len() > bound {
         return Err(format!("{} bytes for a {w}x{h} shot", meta.len()));
     }
@@ -2029,6 +2033,18 @@ mod tests {
     fn a_shot_that_is_not_a_png_is_internal() {
         let (mut driver, _root) = fixture(None);
         let host = shot_host(1, 1, |path| std::fs::write(path, b"not a png").unwrap());
+        let Err(error) = shoot(&mut driver, host) else {
+            panic!("a shot was returned");
+        };
+        assert_eq!(error.code(), ErrorCode::Internal, "{}", error.error.message);
+    }
+
+    #[test]
+    fn a_shot_with_overflowing_dimensions_is_internal() {
+        let (mut driver, _root) = fixture(None);
+        let host = shot_host(u32::MAX, u32::MAX, |path| {
+            std::fs::write(path, b"x").unwrap()
+        });
         let Err(error) = shoot(&mut driver, host) else {
             panic!("a shot was returned");
         };

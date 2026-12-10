@@ -229,6 +229,11 @@ impl LaunchDir {
         self.path().join("host.log")
     }
 
+    /// Drops the kept `host.log` handle, so `log_tail` is empty until `create_log` runs again.
+    pub fn forget_log(&self) {
+        *self.log.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     /// Creates `host.log` afresh (`private_file`) and keeps a handle for `log_tail`.
     pub fn create_log(&self) -> std::io::Result<File> {
         let file = private_file(&self.log())?;
@@ -644,6 +649,8 @@ pub(crate) fn start_host(
     version: u32,
     timeouts: Timeouts,
 ) -> Result<(Host, WindowInfo), ToolError> {
+    // A failure before this launch's log exists must not quote the previous launch's log.
+    dir.forget_log();
     let failed = |message: String| {
         ToolError::new(ErrorCode::LaunchFailed, message).with("log_tail", log_tail(dir))
     };
@@ -1159,6 +1166,29 @@ pub(crate) mod tests {
         assert!(tail.contains("ours"), "{tail}");
         assert!(!tail.contains("FOREIGN"), "{tail}");
         assert!(!error.error.message.contains("FOREIGN"));
+    }
+
+    #[test]
+    fn a_relaunch_failing_before_its_log_quotes_no_old_tail() {
+        let parent = short_temp();
+        let dir = LaunchDir::create(parent.path()).unwrap();
+        writeln!(dir.create_log().unwrap(), "OLD-LAUNCH").unwrap();
+        // A file at the socket path makes the next launch fail at its bind.
+        std::fs::write(dir.socket(), "").unwrap();
+        let quick = Timeouts {
+            socket: Duration::from_secs(1),
+            hello: Duration::from_secs(1),
+        };
+        let command = Command::new("/usr/bin/true");
+        let Err(error) = start_host(command, &dir, params(&dir), PROTOCOL_VERSION, quick) else {
+            panic!("launched");
+        };
+        assert!(
+            error.error.message.contains("cannot listen"),
+            "{}",
+            error.error.message
+        );
+        assert_eq!(error.details["log_tail"], serde_json::json!(""));
     }
 
     #[test]
