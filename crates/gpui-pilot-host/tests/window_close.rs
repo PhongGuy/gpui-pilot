@@ -115,7 +115,6 @@ fn window_for_finds_the_launched_window_until_it_closes() {
         let pilot = Pilot::new(h.platform.clone());
         pilot.handle(close_window(), &mut h.cx).await;
         pilot.finish_window_close(&mut h.cx);
-        // GPUI drops the closed window a tick or more later; poll for up to 2 s.
         let mut gone = false;
         for _ in 0..200 {
             if h.platform.window_for(handle).is_none() {

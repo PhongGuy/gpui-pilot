@@ -1943,11 +1943,8 @@ impl gpui_pilot_host::PilotApp for Demo {
                 anyhow::Ok(())
             })?;
             if open_closed {
+                // GPUI drops a removed window at the end of this same `update_window`.
                 cx.update(|cx| handle.update(cx, |_, window, _| window.remove_window()))?;
-                // GPUI drops a removed window at the end of the next frame.
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
             }
             Ok(handle.into())
         })

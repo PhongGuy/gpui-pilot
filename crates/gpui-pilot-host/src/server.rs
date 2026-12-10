@@ -25,8 +25,9 @@ use crate::{Pilot, PilotPlatform, settle::settle};
 pub trait PilotApp: 'static {
     fn assets(&self) -> Option<Arc<dyn AssetSource>>;
     fn init(&self, cx: &mut App);
-    /// Opens the main window; the host awaits the task before answering `Hello`. An `Err`, or
-    /// a handle to a window that is not open, answers it with `LaunchFailed` and exits 1.
+    /// Opens the main window first; the host awaits the task before answering `Hello`. An
+    /// `Err`, or a handle to a window that is not open, answers it with `LaunchFailed` and
+    /// exits 1. The handle is checked once at launch; later requests drive the first open window.
     fn open(&self, launch: Launch, cx: &mut App) -> Task<anyhow::Result<AnyWindowHandle>>;
 }
 
