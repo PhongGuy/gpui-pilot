@@ -399,7 +399,7 @@ pub fn actionable(
         Found::Point(at) => {
             let (x, y) = (f32::from(at.x), f32::from(at.y));
             let found = candidates(observed, x, y);
-            let top = smallest(overlays(&found));
+            let top = uppermost(overlays(&found));
             let hit = topmost(
                 found
                     .iter()
@@ -477,11 +477,15 @@ pub fn actionable(
 
 /// The overlay drawn over `target` among the elements under one point, if any.
 fn occluder<'a>(found: &[&'a Observed], target: &Observed) -> Option<&'a Observed> {
-    // The overlay the target lives in sits on top of everything larger; a smaller overlay
-    // outside the target's own subtree is drawn over it and takes the input.
+    // An overlay outside the target's own subtree takes the input when it is drawn above the
+    // overlay the target lives in: later by paint rank, or without ranks, smaller.
     let owner = smallest(overlays(found).filter(|o| inside(o, target)));
-    smallest(overlays(found).filter(|o| {
-        !inside(o, target) && !inside(target, o) && owner.is_none_or(|owner| area(o) < area(owner))
+    let above = |o: &Observed, owner: &Observed| match (o.layer, owner.layer) {
+        (Some(o), Some(owner)) => o.rank > owner.rank,
+        _ => area(o) < area(owner),
+    };
+    uppermost(overlays(found).filter(|o| {
+        !inside(o, target) && !inside(target, o) && owner.is_none_or(|owner| above(o, owner))
     }))
 }
 
@@ -549,6 +553,15 @@ fn area(observed: &Observed) -> f32 {
 
 fn smallest<'a>(found: impl Iterator<Item = &'a Observed>) -> Option<&'a Observed> {
     found.min_by(|a, b| area(a).total_cmp(&area(b)))
+}
+
+/// The overlay drawn last by paint rank. Kit dialog hosts all fill the window, so area cannot
+/// order stacked dialogs; it decides only between equal ranks and when there is no tree.
+fn uppermost<'a>(found: impl Iterator<Item = &'a Observed>) -> Option<&'a Observed> {
+    found.min_by(|a, b| {
+        let rank = |o: &Observed| o.layer.map(|l| l.rank);
+        rank(b).cmp(&rank(a)).then(area(a).total_cmp(&area(b)))
+    })
 }
 
 /// The longest full path, the last in node order on a tie.
@@ -1242,6 +1255,90 @@ mod tests {
             .collect();
         let hit = actionable(&bare, &at, true).unwrap();
         assert_eq!(last(&hit.hit), Some(&Segment::Str("row".into())));
+    }
+
+    #[test]
+    fn a_point_in_stacked_equal_overlays_hits_the_last_drawn_one() {
+        // Kit dialog hosts both fill the window; the one opened later is drawn above.
+        let dialog = |n: &str, rank| {
+            ranked(
+                with_role(sized(vec![name(n)], 0., 0., 640., 400.), Role::Dialog),
+                rank,
+            )
+        };
+        let seen = vec![
+            dialog("a", 1),
+            ranked(sized(vec![name("a"), name("bar")], 0., 0., 600., 380.), 2),
+            dialog("b", 3),
+            ranked(
+                sized(vec![name("b"), name("close")], 300., 100., 24., 24.),
+                4,
+            ),
+        ];
+        let hit = actionable(&seen, &Target::Point { x: 310., y: 110. }, true).unwrap();
+        assert_eq!(
+            hit.hit.path,
+            [Segment::Str("b".into()), Segment::Str("close".into())]
+        );
+    }
+
+    #[test]
+    fn a_larger_overlay_drawn_later_covers_a_smaller_one_drawn_earlier() {
+        // An inline listbox under a dialog: smaller, but drawn first.
+        let seen = vec![
+            ranked(
+                with_role(sized(vec![name("list")], 0., 0., 200., 100.), Role::Menu),
+                1,
+            ),
+            ranked(sized(vec![name("list"), name("row")], 0., 0., 200., 30.), 2),
+            ranked(
+                with_role(
+                    sized(vec![name("dialog")], 0., 0., 640., 400.),
+                    Role::Dialog,
+                ),
+                3,
+            ),
+            ranked(
+                sized(vec![name("dialog"), name("ok")], 0., 0., 220., 40.),
+                4,
+            ),
+        ];
+        let point = actionable(&seen, &Target::Point { x: 20., y: 20. }, true).unwrap();
+        assert_eq!(last(&point.hit), Some(&Segment::Str("ok".into())));
+        let error = actionable(&seen, &id_target(&["row"]), true).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Occluded);
+        assert_eq!(last(&error.hit.unwrap()), Some(&Segment::Str("ok".into())));
+        let ok = actionable(&seen, &id_target(&["ok"]), true).unwrap();
+        assert_eq!(last(&ok.hit), Some(&Segment::Str("ok".into())));
+    }
+
+    #[test]
+    fn an_id_target_in_the_lower_of_two_equal_overlays_is_occluded() {
+        let dialog = |n: &str, rank| {
+            ranked(
+                with_role(sized(vec![name(n)], 0., 0., 640., 400.), Role::Dialog),
+                rank,
+            )
+        };
+        let seen = vec![
+            dialog("a", 1),
+            ranked(
+                sized(vec![name("a"), name("open")], 300., 100., 60., 30.),
+                2,
+            ),
+            dialog("b", 3),
+            ranked(
+                sized(vec![name("b"), name("mark")], 280., 90., 100., 50.),
+                4,
+            ),
+        ];
+        let error = actionable(&seen, &id_target(&["open"]), true).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Occluded);
+        assert_eq!(
+            last(&error.hit.unwrap()),
+            Some(&Segment::Str("mark".into()))
+        );
+        assert!(actionable(&seen, &id_target(&["mark"]), true).is_ok());
     }
 
     #[test]
