@@ -150,9 +150,9 @@ pub const LIST_ROWS: usize = 10_000;
 
 pub struct DemoView {
     pub clicks: u32,
-    /// On `--cached-views <always|unless-a11y>`, the window shows a `Redraws N` button and a
-    /// cached child view holding a `cached` button, and the root redraws once 1.5 s after it
-    /// first renders.
+    /// On `--cached-views <always|unless-a11y>`, the window shows a `redraws` button labelled
+    /// `Redraws N`, which redraws the root 200 ms after each click, and a cached child view holding a
+    /// `cached` button.
     cached_views: Option<CachedViews>,
     cached_part: Option<Entity<CachedPart>>,
     redraws: u32,
@@ -1044,8 +1044,9 @@ impl Render for CachedPart {
 }
 
 impl DemoView {
-    /// The `--cached-views` window. The first render makes the child and arms the one redraw,
-    /// which re-renders the root while the child's cache key still holds.
+    /// The `--cached-views` window. A `redraws` click notifies only the root 200 ms later, so
+    /// that frame re-renders it while the child's cache key holds; a startup timer would race
+    /// the `refresh()` that a resize or a11y activation runs, which bypasses every cache.
     fn cached_fixture(
         &mut self,
         mode: CachedViews,
@@ -1058,17 +1059,6 @@ impl DemoView {
                 let demo = cx.entity().downgrade();
                 let part = cx.new(|_| CachedPart { demo });
                 self.cached_part = Some(part.clone());
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(1500))
-                        .await;
-                    this.update(cx, |view, cx| {
-                        view.redraws += 1;
-                        cx.notify();
-                    })
-                    .ok();
-                })
-                .detach();
                 part
             }
         };
@@ -1091,7 +1081,22 @@ impl DemoView {
             .child(
                 Button::new("redraws")
                     .accessibility_id("redraws")
-                    .label(format!("Redraws {}", self.redraws)),
+                    .label(format!("Redraws {}", self.redraws))
+                    .on_click(cx.listener(|_: &mut Self, _, _, cx| {
+                        // The click's own mouse-up refreshes the window, which bypasses every
+                        // cache, so the redraw that reuses the child comes a beat later.
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(200))
+                                .await;
+                            this.update(cx, |view, cx| {
+                                view.redraws += 1;
+                                cx.notify();
+                            })
+                            .ok();
+                        })
+                        .detach();
+                    })),
             )
             .child(div().size_full().child(child))
     }

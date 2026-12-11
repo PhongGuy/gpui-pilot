@@ -253,8 +253,8 @@ Button::new("open-board").accessibility_id("open-board").label("Open")
 A cached view (`AnyView::cached`) leaves the accessibility tree on every frame that reuses it, so its elements stay drawn but cannot be found by id, role or name, by the pilot or by a screen reader. Draw cached views uncached while accessibility is on:
 
 ```rust
-let part = AnyView::from(self.sidebar.clone());
-if window.is_a11y_active() { part.into_any_element() } else { part.cached(style).into_any_element() }
+let sidebar = self.sidebar.clone();
+if window.is_a11y_active() { sidebar.into_any_element() } else { sidebar.cached(style).into_any_element() }
 ```
 
 ### gpui-pilot.toml
