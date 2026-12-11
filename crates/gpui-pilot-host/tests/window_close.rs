@@ -104,3 +104,29 @@ fn a_guarded_window_refuses_shows_its_prompt_and_closes_on_discard() {
     );
     assert!(!open_after, "Discard closed the window");
 }
+
+#[test]
+fn window_for_finds_the_launched_window_until_it_closes() {
+    let (found, gone) = with_demo(640., 400., 1.0, |mut h| async move {
+        first_frame(&h).await;
+        h.cx.update(|cx| cx.set_quit_mode(QuitMode::Explicit));
+        let handle: gpui_kit::AnyWindowHandle = h.window.into();
+        let found = h.platform.window_for(handle).map(|w| w.handle()) == Some(handle);
+        let pilot = Pilot::new(h.platform.clone());
+        pilot.handle(close_window(), &mut h.cx).await;
+        pilot.finish_window_close(&mut h.cx);
+        let mut gone = false;
+        for _ in 0..200 {
+            if h.platform.window_for(handle).is_none() {
+                gone = true;
+                break;
+            }
+            h.cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        (found, gone)
+    });
+    assert!(found, "the launched handle names its own PilotWindow");
+    assert!(gone, "a closed window is no longer found");
+}

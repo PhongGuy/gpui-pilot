@@ -18,10 +18,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, DragMoveEvent, ElementId, Entity, ExternalPaths, GlobalElementId,
+    AnyWindowHandle, App, Bounds, DragMoveEvent, ElementId, Entity, ExternalPaths, GlobalElementId,
     InspectorElementId, Interactivity, KeyDownEvent, KeyUpEvent, LayoutId, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, PathPromptOptions, Pixels,
-    PromptLevel, Role, ScrollDelta, ScrollEvent, Subscription, TestSupportExt as _,
+    PromptLevel, QuitMode, Role, ScrollDelta, ScrollEvent, Subscription, Task, TestSupportExt as _,
     UniformListScrollHandle, Window, WindowAppearance, WindowDecorations, WindowHandle,
     WindowOptions, accesskit, canvas, div, fill, point, px, rgb, size, uniform_list,
 };
@@ -327,8 +327,10 @@ pub fn init(cx: &mut App) {
 
 /// Opens the demo window; the platform decides its size and scale. `PILOT_DEMO_CSD=1` asks
 /// for client-side decorations, so `Root` pads the content by its shadow inset as in Apinata.
-pub fn open(cx: &mut App) -> anyhow::Result<(WindowHandle<Root>, Entity<DemoView>)> {
-    let mut demo = None;
+/// The window opens asynchronously; the task resolves once it is open.
+pub fn open(cx: &mut App) -> Task<anyhow::Result<(WindowHandle<Root>, Entity<DemoView>)>> {
+    // GPUI's build closure is `'static`, so the view comes back through a shared slot.
+    let demo = Rc::new(Cell::new(None));
     let options = match std::env::var("PILOT_DEMO_CSD").as_deref() {
         Ok("1") => WindowOptions {
             window_decorations: Some(WindowDecorations::Client),
@@ -336,13 +338,21 @@ pub fn open(cx: &mut App) -> anyhow::Result<(WindowHandle<Root>, Entity<DemoView
         },
         _ => WindowOptions::default(),
     };
-    let window = cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| DemoView::new(window, cx));
-        demo = Some(view.clone());
-        cx.new(|cx| Root::new(view, window, cx))
-    })?;
-    let demo = demo.expect("open_window builds the root view before it returns");
-    Ok((window, demo))
+    let window = cx.open_window(options, {
+        let demo = demo.clone();
+        move |window, cx| {
+            let view = cx.new(|cx| DemoView::new(window, cx));
+            demo.set(Some(view.clone()));
+            cx.new(|cx| Root::new(view, window, cx))
+        }
+    });
+    cx.spawn(async move |_| {
+        let window = window.await?;
+        let demo = demo
+            .take()
+            .expect("open_window builds the root view before it resolves");
+        Ok((window, demo))
+    })
 }
 
 /// The held modifiers as `ctrl+alt+shift+super`, empty when none.
@@ -1878,30 +1888,65 @@ impl gpui_pilot_host::PilotApp for Demo {
     /// shows data reuse on `--show-data` and the appearance on `--show-appearance`, shows only
     /// the long list on `--list`, only the popover fixture on `--popover`, only the context menu
     /// fixture on `--context-menu`, only the compose fixture on `--compose`, and the canvas
-    /// fixture on `--board`.
-    fn open(&self, launch: &gpui_pilot_host::Launch, cx: &mut App) -> anyhow::Result<()> {
-        let (handle, demo) = open(cx)?;
-        if launch.args.iter().any(|arg| arg == "--guard-close") {
-            handle.update(cx, |_, window, cx| guard_close(demo.clone(), window, cx))?;
+    /// fixture on `--board`. `--fail-open` fails the open without a window, and `--open-closed`
+    /// removes the window before resolving to its stale handle; `--open-delay-ms <n>` waits
+    /// `n` ms before opening.
+    fn open(
+        &self,
+        launch: gpui_pilot_host::Launch,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<AnyWindowHandle>> {
+        if launch.args.iter().any(|arg| arg == "--fail-open") {
+            return Task::ready(Err(anyhow::anyhow!(
+                "pilot-demo: open failed as --fail-open asked"
+            )));
         }
+        let open_closed = launch.args.iter().any(|arg| arg == "--open-closed");
+        let open_delay = launch
+            .args
+            .windows(2)
+            .find(|pair| pair[0] == "--open-delay-ms")
+            .and_then(|pair| pair[1].parse::<u64>().ok());
         let greeting = std::env::var("PILOT_DEMO_GREETING").ok();
-        let boot = launch.args.iter().any(|arg| arg == "--boot");
-        let persist = launch.args.iter().any(|arg| arg == "--persist");
-        let show_data = launch.args.iter().any(|arg| arg == "--show-data");
-        let show_appearance = launch.args.iter().any(|arg| arg == "--show-appearance");
-        demo.update(cx, |view, cx| {
-            view.greeting = greeting;
-            view.data_reused = show_data.then_some(launch.reused);
-            view.show_appearance = show_appearance;
-            view.configure(&launch.args);
-            if persist {
-                view.persist_to(launch.data_dir.join("clicks"));
+        cx.spawn(async move |cx| {
+            if let Some(ms) = open_delay {
+                cx.background_executor()
+                    .timer(Duration::from_millis(ms))
+                    .await;
             }
-            if boot {
-                view.boot(cx);
+            if open_closed {
+                // Removing the last window would otherwise quit the app before its Hello.
+                cx.update(|cx| cx.set_quit_mode(QuitMode::Explicit));
             }
-            cx.notify();
-        });
-        Ok(())
+            let (handle, demo) = cx.update(open).await?;
+            cx.update(|cx| {
+                if launch.args.iter().any(|arg| arg == "--guard-close") {
+                    handle.update(cx, |_, window, cx| guard_close(demo.clone(), window, cx))?;
+                }
+                let boot = launch.args.iter().any(|arg| arg == "--boot");
+                let persist = launch.args.iter().any(|arg| arg == "--persist");
+                let show_data = launch.args.iter().any(|arg| arg == "--show-data");
+                let show_appearance = launch.args.iter().any(|arg| arg == "--show-appearance");
+                demo.update(cx, |view, cx| {
+                    view.greeting = greeting;
+                    view.data_reused = show_data.then_some(launch.reused);
+                    view.show_appearance = show_appearance;
+                    view.configure(&launch.args);
+                    if persist {
+                        view.persist_to(launch.data_dir.join("clicks"));
+                    }
+                    if boot {
+                        view.boot(cx);
+                    }
+                    cx.notify();
+                });
+                anyhow::Ok(())
+            })?;
+            if open_closed {
+                // GPUI drops a removed window at the end of this same `update_window`.
+                cx.update(|cx| handle.update(cx, |_, window, _| window.remove_window()))?;
+            }
+            Ok(handle.into())
+        })
     }
 }
