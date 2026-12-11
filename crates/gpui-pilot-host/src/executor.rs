@@ -1333,7 +1333,7 @@ fn observe_with_a11y<R>(
     f: impl FnOnce(Vec<Observed>, &mut Window, &mut gpui_kit::App) -> Handled<R>,
 ) -> Handled<R> {
     // Draw pending changes inactive first, so a menu an unsettled input opened never opens on
-    // the forced frame. A cached view reused without re-render still adds no nodes that frame.
+    // the forced frame. The refresh makes that frame re-render cached views, so they add nodes.
     window.tick();
     let a11y = A11yScope::activate(window);
     on_window(window, cx, |window, _| {

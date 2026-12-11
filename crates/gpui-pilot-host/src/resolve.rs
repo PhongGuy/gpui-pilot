@@ -399,7 +399,7 @@ pub fn actionable(
         Found::Point(at) => {
             let (x, y) = (f32::from(at.x), f32::from(at.y));
             let found = candidates(observed, x, y);
-            let top = smallest(overlays(&found));
+            let top = uppermost(overlays(&found));
             let hit = topmost(
                 found
                     .iter()
@@ -549,6 +549,15 @@ fn area(observed: &Observed) -> f32 {
 
 fn smallest<'a>(found: impl Iterator<Item = &'a Observed>) -> Option<&'a Observed> {
     found.min_by(|a, b| area(a).total_cmp(&area(b)))
+}
+
+/// The overlay drawn last by paint rank. Kit dialog hosts all fill the window, so area cannot
+/// order stacked dialogs; it decides only between equal ranks and when there is no tree.
+fn uppermost<'a>(found: impl Iterator<Item = &'a Observed>) -> Option<&'a Observed> {
+    found.min_by(|a, b| {
+        let rank = |o: &Observed| o.layer.map(|l| l.rank);
+        rank(b).cmp(&rank(a)).then(area(a).total_cmp(&area(b)))
+    })
 }
 
 /// The longest full path, the last in node order on a tie.
