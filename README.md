@@ -250,6 +250,13 @@ A gpui-kit `Button` has its own `accessibility_id` builder method:
 Button::new("open-board").accessibility_id("open-board").label("Open")
 ```
 
+A cached view (`AnyView::cached`) leaves the accessibility tree on every frame that reuses it, so its elements stay drawn but cannot be found by id, role or name, by the pilot or by a screen reader. Draw cached views uncached while accessibility is on:
+
+```rust
+let sidebar = self.sidebar.clone();
+if window.is_a11y_active() { sidebar.into_any_element() } else { sidebar.cached(style).into_any_element() }
+```
+
 ### gpui-pilot.toml
 
 Put this file at the project root. Both sections are optional, but a launch in a mode needs that mode's section.

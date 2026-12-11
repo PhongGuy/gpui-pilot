@@ -1463,3 +1463,98 @@ fn inner_held_drag() {
     );
     println!("held ok");
 }
+
+/// Launches `--cached-views <mode>`, waits for the first full tree, clicks `Redraws 0` so
+/// only the root re-renders, and returns the demo and the first tree showing `Redraws 1`.
+fn cached_views_redrawn(
+    session: &mut Session,
+    mode: &str,
+) -> (Demo, Vec<gpui_pilot_protocol::Node>) {
+    use gpui_pilot_protocol::Target;
+    use gpui_pilot_session::resolve;
+    let demo = Demo::spawn_args(&["--cached-views", mode]);
+    session
+        .wait_window(demo.pid(), Duration::from_secs(15))
+        .unwrap();
+    session
+        .place(demo.pid(), Rect::new(0., 0., 1280., 800.))
+        .unwrap();
+    let nodes = settled_tree(session, demo.pid(), |nodes| {
+        let named = |name: &str| nodes.iter().any(|n| n.name.as_deref() == Some(name));
+        named("Cached") && named("Redraws 0")
+    });
+    let redraws = Target::Role {
+        role: "Button".into(),
+        name: "Redraws 0".into(),
+        nth: None,
+    };
+    let target = resolve::actionable(&nodes, &redraws, true).unwrap();
+    session
+        .click(demo.pid(), target.at, MouseButton::Left, 1, &[])
+        .unwrap();
+    let nodes = settled_tree(session, demo.pid(), |nodes| {
+        nodes.iter().any(|n| n.name.as_deref() == Some("Redraws 1"))
+    });
+    (demo, nodes)
+}
+
+fn cached_button() -> gpui_pilot_protocol::Target {
+    gpui_pilot_protocol::Target::Role {
+        role: "Button".into(),
+        name: "Cached".into(),
+        nth: None,
+    }
+}
+
+#[test]
+fn a_cached_view_drawn_uncached_while_a11y_is_active_is_found_by_name() {
+    outer("inner_cached_view", "cached ok");
+}
+
+/// A frame that reuses a cached view's prepaint pushes none of its a11y nodes, so once the
+/// root redraws, AT-SPI loses the subtree. Drawing it uncached while a11y is active keeps it.
+#[test]
+#[ignore = "runs inside the sandbox through a_cached_view_drawn_uncached_while_a11y_is_active_is_found_by_name"]
+fn inner_cached_view() {
+    use gpui_pilot_session::resolve;
+    if !inner() {
+        return;
+    }
+    let mut session = Session::start(OUTPUT).unwrap();
+    let (demo, nodes) = cached_views_redrawn(&mut session, "unless-a11y");
+    let target = resolve::actionable(&nodes, &cached_button(), true).unwrap();
+    session
+        .click(demo.pid(), target.at, MouseButton::Left, 1, &[])
+        .unwrap();
+    demo.wait_state("clicks=1 name=\"\"");
+    println!("cached ok");
+}
+
+#[test]
+fn gpui_still_drops_a_reused_cached_view_from_the_a11y_tree() {
+    outer("inner_cached_view_dropped", "dropped ok");
+}
+
+/// Pins GPUI's current behaviour, the negative control for `inner_cached_view`: a child drawn
+/// cached on every frame leaves the tree once the root redraws, and the miss carries the
+/// cached-view hint. If a gpui-pre bump fails this, cached views keep their a11y nodes and the
+/// README's draw-uncached pattern and the hint can go.
+#[test]
+#[ignore = "runs inside the sandbox through gpui_still_drops_a_reused_cached_view_from_the_a11y_tree"]
+fn inner_cached_view_dropped() {
+    use gpui_pilot_protocol::ErrorCode;
+    use gpui_pilot_session::resolve;
+    if !inner() {
+        return;
+    }
+    let mut session = Session::start(OUTPUT).unwrap();
+    let (_demo, nodes) = cached_views_redrawn(&mut session, "always");
+    let missing = resolve::actionable(&nodes, &cached_button(), true).unwrap_err();
+    assert_eq!(missing.code, ErrorCode::ElementNotFound, "{missing:?}");
+    assert!(
+        missing.message.contains("cached view"),
+        "{}",
+        missing.message
+    );
+    println!("dropped ok");
+}
