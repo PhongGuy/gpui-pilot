@@ -12,6 +12,11 @@ pub struct Actionable {
     pub at: (f32, f32),
 }
 
+/// Ends a miss: GPUI leaves a reused cached view's elements out of the a11y tree, so a target
+/// drawn on screen can still be missing here.
+const CACHED_HINT: &str = "; an element that is drawn but missing from the tree may be inside a \
+     cached view: draw cached views uncached while `window.is_a11y_active()`";
+
 /// The node an element target names. A one-string id matches `Node.id` exactly and a
 /// non-empty `id_suffix` (else `InvalidArgument`) matches its end; role and exact name
 /// match with an optional `nth` (0-based, in node order). Zero matches is `ElementNotFound`
@@ -231,7 +236,8 @@ pub fn within(nodes: &[Node], root: &Node) -> Vec<Node> {
         .collect()
 }
 
-/// The one match, or the `nth` when given; `missing` builds the error for an empty choice.
+/// The one match, or the `nth` when given; `missing` builds the error for an empty choice,
+/// which ends with `CACHED_HINT` when nothing matched at all.
 fn pick(
     found: Vec<&Node>,
     nth: Option<u32>,
@@ -243,10 +249,17 @@ fn pick(
             None => {
                 let mut error = missing();
                 error.message = format!("{} (index {n} of {} matches)", error.message, found.len());
+                if found.is_empty() {
+                    error.message.push_str(CACHED_HINT);
+                }
                 Err(error)
             }
         },
-        (None, []) => Err(missing()),
+        (None, []) => {
+            let mut error = missing();
+            error.message.push_str(CACHED_HINT);
+            Err(error)
+        }
         (None, [one]) => Ok((*one).clone()),
         (None, many) => {
             let mut error = PilotError::new(
@@ -363,6 +376,27 @@ mod tests {
         );
         let second = resolve(&all, &role("Button", "Open", Some(1))).unwrap();
         assert_eq!(second.bounds.x, 82.);
+    }
+
+    #[test]
+    fn a_target_matching_nothing_hints_at_cached_views() {
+        let all = nodes();
+        let suffix = Target::IdSuffix {
+            id_suffix: "nope".into(),
+        };
+        let nth = role("Button", "Nope", Some(0));
+        for target in [id("nope"), suffix, role("Button", "Nope", None), nth] {
+            let missing = resolve(&all, &target).unwrap_err();
+            assert_eq!(missing.code, ErrorCode::ElementNotFound);
+            assert!(
+                missing.message.contains("cached view")
+                    && missing.message.contains("is_a11y_active()"),
+                "{}",
+                missing.message
+            );
+        }
+        let past = resolve(&all, &role("Button", "Open", Some(2))).unwrap_err();
+        assert!(!past.message.contains("cached view"), "{}", past.message);
     }
 
     #[test]
