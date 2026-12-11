@@ -12,10 +12,11 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{TitleBar, h_flex, v_flex};
+use gpui_kit::component::{TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, DragMoveEvent, ElementId, Entity, ExternalPaths, GlobalElementId,
@@ -252,6 +253,11 @@ pub struct DemoView {
     /// context menu target, as Apinata's sidebar tree; `ctx_clicks` counts its `Rename` item.
     pub context_menu: bool,
     pub ctx_clicks: u32,
+    /// On `--stacked-dialogs <defer|direct>`, the window shows only a `dlg-open-a` button.
+    /// Dialog A has a tall scrollable body and a `dlg-open-b` button that opens Dialog B on top,
+    /// from `window.defer` or directly; B shows a `dlg-b-mark` button. `None` is off.
+    pub stacked_dialogs: Option<bool>,
+    pub dlg_b_clicks: u32,
     ctx_focus: gpui_kit::FocusHandle,
     focus_ctx_pending: bool,
     /// On `--render-delay-ms <n>`, each render sleeps this long first, a slow app's frame.
@@ -446,6 +452,8 @@ impl DemoView {
             under_clicks: 0,
             context_menu: false,
             ctx_clicks: 0,
+            stacked_dialogs: None,
+            dlg_b_clicks: 0,
             ctx_focus: cx.focus_handle(),
             focus_ctx_pending: false,
             render_delay: None,
@@ -570,6 +578,13 @@ impl DemoView {
                     self.cached_views = match pair[1].as_str() {
                         "always" => Some(CachedViews::Always),
                         "unless-a11y" => Some(CachedViews::UnlessA11y),
+                        _ => None,
+                    };
+                }
+                "--stacked-dialogs" => {
+                    self.stacked_dialogs = match pair[1].as_str() {
+                        "defer" => Some(true),
+                        "direct" => Some(false),
                         _ => None,
                     };
                 }
@@ -1136,6 +1151,9 @@ impl Render for DemoView {
         }
         if self.popover {
             return self.popover_fixture(cx).into_any_element();
+        }
+        if let Some(defer) = self.stacked_dialogs {
+            return self.stacked_dialogs_fixture(defer, cx).into_any_element();
         }
         if self.board {
             return self.board_fixture(window, cx).into_any_element();
@@ -1933,6 +1951,60 @@ impl DemoView {
 }
 
 impl DemoView {
+    /// Two kit dialogs stacked in the window's dialog layer, as tf2tools' detail view opens a
+    /// second dialog over its own: A's body scrolls under a kit scrollbar covering the body.
+    fn stacked_dialogs_fixture(&self, defer: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        let open_b = move |window: &mut Window, cx: &mut App| {
+            let view = view.clone();
+            window.open_dialog(cx, move |dialog, _, _| {
+                let view = view.clone();
+                dialog.title("Dialog B").w(px(240.)).child(
+                    Button::new("dlg-b-mark")
+                        .label("Mark")
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |v, cx| {
+                                v.dlg_b_clicks += 1;
+                                cx.notify();
+                            })
+                        }),
+                )
+            });
+        };
+        let open_a = move |window: &mut Window, cx: &mut App| {
+            let open_b = open_b.clone();
+            window.open_dialog(cx, move |dialog, _, _| {
+                let open_b = open_b.clone();
+                let rows = (0..60).map(|i| div().h(px(24.)).child(format!("Detail {i}")));
+                dialog
+                    .title("Dialog A")
+                    .w(px(560.))
+                    .child(Button::new("dlg-open-b").label("Open B").on_click(
+                        move |_, window, cx| {
+                            if defer {
+                                let open_b = open_b.clone();
+                                window.defer(cx, move |window, cx| open_b(window, cx));
+                            } else {
+                                open_b(window, cx);
+                            }
+                        },
+                    ))
+                    .child(
+                        v_flex()
+                            .id("dlg-body")
+                            .h(px(260.))
+                            .children(rows)
+                            .overflow_y_scrollbar(),
+                    )
+            });
+        };
+        v_flex().size_full().p(px(8.)).child(
+            Button::new("dlg-open-a")
+                .label("Open A")
+                .on_click(move |_, window, cx| open_a(window, cx)),
+        )
+    }
+
     /// A focused `ctx-focus` group before a `ctx-target` with a right-click kit context menu.
     /// The group (it needs a role to own an accessibility node) reports focus in prepaint
     /// before the menu takes focus, so both report it on the frame the menu opens.

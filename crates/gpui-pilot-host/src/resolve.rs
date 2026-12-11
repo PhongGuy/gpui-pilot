@@ -1245,6 +1245,31 @@ mod tests {
     }
 
     #[test]
+    fn a_point_in_stacked_equal_overlays_hits_the_last_drawn_one() {
+        // Kit dialog hosts both fill the window; the one opened later is drawn above.
+        let dialog = |n: &str, rank| {
+            ranked(
+                with_role(sized(vec![name(n)], 0., 0., 640., 400.), Role::Dialog),
+                rank,
+            )
+        };
+        let seen = vec![
+            dialog("a", 1),
+            ranked(sized(vec![name("a"), name("bar")], 0., 0., 600., 380.), 2),
+            dialog("b", 3),
+            ranked(
+                sized(vec![name("b"), name("close")], 300., 100., 24., 24.),
+                4,
+            ),
+        ];
+        let hit = actionable(&seen, &Target::Point { x: 310., y: 110. }, true).unwrap();
+        assert_eq!(
+            hit.hit.path,
+            [Segment::Str("b".into()), Segment::Str("close".into())]
+        );
+    }
+
+    #[test]
     fn a_targets_hit_is_its_last_drawn_descendant_and_a_tie_goes_deeper() {
         let seen = vec![
             ranked(sized(vec![name("row")], 0., 0., 200., 40.), 1),
