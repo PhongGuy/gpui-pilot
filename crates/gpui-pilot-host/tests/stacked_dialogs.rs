@@ -1,5 +1,5 @@
-//! Two kit dialogs stacked in the window's dialog layer: a point inside the upper one hits it,
-//! not the dialog below, although both dialogs' hosts fill the window.
+//! Two kit dialogs stacked in the window's dialog layer: the upper one is hit and occludes the
+//! dialog below, although both dialogs' hosts fill the window.
 
 mod common;
 
@@ -9,7 +9,7 @@ use common::{Harness, first_frame, with_demo};
 use gpui_kit::ElementId;
 use gpui_kit::{Bounds, Pixels};
 use gpui_pilot_host::{Pilot, observe, segment_of, settle};
-use gpui_pilot_protocol::{MouseButton, Outcome, Reply, Request, Segment, Target};
+use gpui_pilot_protocol::{ErrorCode, MouseButton, Outcome, Reply, Request, Segment, Target};
 
 fn click(target: Target) -> Request {
     Request::Click {
@@ -157,4 +157,50 @@ fn a_point_in_a_dialog_opened_through_defer_hits_it_not_the_dialog_below() {
 #[test]
 fn a_point_in_a_dialog_opened_directly_hits_it_not_the_dialog_below() {
     upper_dialog_point_hits("direct");
+}
+
+/// The dialog instances that still show a close button.
+fn open_dialogs(h: &mut Harness) -> Vec<u64> {
+    h.window
+        .update(&mut h.cx, |_, window, _| {
+            let mut found: Vec<u64> = observe(window)
+                .iter()
+                .map(|o| o.path.iter().map(segment_text).collect::<Vec<_>>())
+                .filter(|texts| texts.iter().any(|t| t == "dialog-close"))
+                .filter_map(instance)
+                .collect();
+            found.sort_unstable();
+            found.dedup();
+            found
+        })
+        .expect("the demo window is open")
+}
+
+#[test]
+fn an_id_target_in_the_dialog_below_is_occluded_and_one_in_the_upper_dialog_clicks() {
+    let (b, below, open_after, upper, b_clicks) = with_demo(800., 700., 1.0, |mut h| async move {
+        let pilot = Pilot::new(h.platform.clone());
+        let (b, _, _) = open_both(&mut h, &pilot, "defer").await;
+        let below = pilot.handle(click(suffix("dlg-open-b")), &mut h.cx).await;
+        let open_after = open_dialogs(&mut h);
+        let upper = pilot.handle(click(suffix("dlg-b-mark")), &mut h.cx).await;
+        let b_clicks = h.demo.read_with(&h.cx, |d, _| d.dlg_b_clicks);
+        (b, below, open_after, upper, b_clicks)
+    });
+    let Outcome::Err(error) = below else {
+        panic!("a target under the upper dialog is occluded: {below:?}");
+    };
+    assert_eq!(error.code, ErrorCode::Occluded, "{error:?}");
+    let hit = error.hit.expect("the occluder is reported");
+    assert_eq!(instance(texts(&hit.path)), Some(b), "{:?}", hit.path);
+    assert_eq!(
+        open_after.len(),
+        2,
+        "no input reached B's backdrop: {open_after:?}"
+    );
+    assert!(
+        matches!(upper, Outcome::Ok(Reply::Click { .. })),
+        "{upper:?}"
+    );
+    assert_eq!(b_clicks, 1);
 }

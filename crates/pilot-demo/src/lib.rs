@@ -255,8 +255,8 @@ pub struct DemoView {
     pub ctx_clicks: u32,
     /// On `--stacked-dialogs <defer|direct>`, the window shows only a `dlg-open-a` button.
     /// Dialog A has a tall scrollable body and a `dlg-open-b` button that opens Dialog B on top,
-    /// from `window.defer` or directly; B shows a `dlg-b-mark` button. `None` is off.
-    pub stacked_dialogs: Option<bool>,
+    /// as `OpenB` says; B shows a `dlg-b-mark` button. `None` is off.
+    pub stacked_dialogs: Option<OpenB>,
     pub dlg_b_clicks: u32,
     ctx_focus: gpui_kit::FocusHandle,
     focus_ctx_pending: bool,
@@ -294,6 +294,15 @@ pub struct DemoView {
     /// Whether the textarea was composing when `Elsewhere` was pressed.
     compose_press: Option<bool>,
     _activation: Subscription,
+}
+
+/// How the stacked-dialogs fixture opens Dialog B from Dialog A's button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenB {
+    /// From `window.defer`, after the click's handlers finish.
+    Deferred,
+    /// Straight from the click handler.
+    Direct,
 }
 
 /// The drag payload: dropping it on the `dropzone` button counts one drop.
@@ -583,8 +592,8 @@ impl DemoView {
                 }
                 "--stacked-dialogs" => {
                     self.stacked_dialogs = match pair[1].as_str() {
-                        "defer" => Some(true),
-                        "direct" => Some(false),
+                        "defer" => Some(OpenB::Deferred),
+                        "direct" => Some(OpenB::Direct),
                         _ => None,
                     };
                 }
@@ -1152,8 +1161,8 @@ impl Render for DemoView {
         if self.popover {
             return self.popover_fixture(cx).into_any_element();
         }
-        if let Some(defer) = self.stacked_dialogs {
-            return self.stacked_dialogs_fixture(defer, cx).into_any_element();
+        if let Some(open) = self.stacked_dialogs {
+            return self.stacked_dialogs_fixture(open, cx).into_any_element();
         }
         if self.board {
             return self.board_fixture(window, cx).into_any_element();
@@ -1953,7 +1962,7 @@ impl DemoView {
 impl DemoView {
     /// Two kit dialogs stacked in the window's dialog layer, as tf2tools' detail view opens a
     /// second dialog over its own: A's body scrolls under a kit scrollbar covering the body.
-    fn stacked_dialogs_fixture(&self, defer: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn stacked_dialogs_fixture(&self, how: OpenB, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let open_b = move |window: &mut Window, cx: &mut App| {
             let view = view.clone();
@@ -1981,7 +1990,7 @@ impl DemoView {
                     .w(px(560.))
                     .child(Button::new("dlg-open-b").label("Open B").on_click(
                         move |_, window, cx| {
-                            if defer {
+                            if how == OpenB::Deferred {
                                 let open_b = open_b.clone();
                                 window.defer(cx, move |window, cx| open_b(window, cx));
                             } else {
