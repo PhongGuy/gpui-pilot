@@ -1463,3 +1463,42 @@ fn inner_held_drag() {
     );
     println!("held ok");
 }
+
+#[test]
+fn a_cached_view_drawn_uncached_while_a11y_is_active_is_found_by_name() {
+    outer("inner_cached_view", "cached ok");
+}
+
+/// A frame that reuses a cached view's prepaint pushes none of its a11y nodes, so once the
+/// root redraws, AT-SPI loses the subtree. Drawing it uncached while a11y is active keeps it.
+#[test]
+#[ignore = "runs inside the sandbox through a_cached_view_drawn_uncached_while_a11y_is_active_is_found_by_name"]
+fn inner_cached_view() {
+    use gpui_pilot_protocol::Target;
+    use gpui_pilot_session::resolve;
+    if !inner() {
+        return;
+    }
+    let mut session = Session::start(OUTPUT).unwrap();
+    let demo = Demo::spawn_args(&["--cached-views", "unless-a11y"]);
+    session
+        .wait_window(demo.pid(), Duration::from_secs(15))
+        .unwrap();
+    session
+        .place(demo.pid(), Rect::new(0., 0., 1280., 800.))
+        .unwrap();
+    let nodes = settled_tree(&mut session, demo.pid(), |nodes| {
+        nodes.iter().any(|n| n.name.as_deref() == Some("Redraws 1"))
+    });
+    let cached = Target::Role {
+        role: "Button".into(),
+        name: "Cached".into(),
+        nth: None,
+    };
+    let target = resolve::actionable(&nodes, &cached, true).unwrap();
+    session
+        .click(demo.pid(), target.at, MouseButton::Left, 1, &[])
+        .unwrap();
+    demo.wait_state("clicks=1 name=\"\"");
+    println!("cached ok");
+}

@@ -150,6 +150,12 @@ pub const LIST_ROWS: usize = 10_000;
 
 pub struct DemoView {
     pub clicks: u32,
+    /// On `--cached-views <always|unless-a11y>`, the window shows a `Redraws N` button and a
+    /// cached child view holding a `cached` button, and the root redraws once 1.5 s after it
+    /// first renders.
+    cached_views: Option<CachedViews>,
+    cached_part: Option<Entity<CachedPart>>,
+    redraws: u32,
     pub name: Entity<InputState>,
     /// A masked input, drawn only on `--secret`, as a password field.
     pub secret: Entity<InputState>,
@@ -381,6 +387,9 @@ impl DemoView {
         });
         Self {
             clicks: 0,
+            cached_views: None,
+            cached_part: None,
+            redraws: 0,
             name: cx.new(|cx| InputState::new(window, cx)),
             secret: cx.new(|cx| InputState::new(window, cx).masked(true)),
             secret_form: false,
@@ -491,7 +500,7 @@ impl DemoView {
     /// Applies the `--list`, `--popover`, `--board`, `--board-autopan`, `--board-autopan-now`,
     /// `--context-menu`, `--compose` and `--secret` flags and the `--dir <path>`, `--fetch <url>`,
     /// `--board-shapes <n>`, `--render-delay-ms <n>`, `--late-paint-ms <n>`, `--ticker-ms <n>`,
-    /// `--ticker-heavy <n>` and `--notes-bytes <n>` pairs from `args`;
+    /// `--ticker-heavy <n>`, `--notes-bytes <n>` and `--cached-views <mode>` pairs from `args`;
     /// unknown args are ignored.
     pub fn configure(&mut self, args: &[String]) {
         if args.iter().any(|arg| arg == "--list") {
@@ -556,6 +565,13 @@ impl DemoView {
                 }
                 "--late-paint-ms" => {
                     self.late_paint = pair[1].parse().ok().map(Duration::from_millis);
+                }
+                "--cached-views" => {
+                    self.cached_views = match pair[1].as_str() {
+                        "always" => Some(CachedViews::Always),
+                        "unless-a11y" => Some(CachedViews::UnlessA11y),
+                        _ => None,
+                    };
                 }
                 "--ticker-heavy" => self.ticker_heavy = pair[1].parse().unwrap_or(0),
                 "--ticker-ms" => {
@@ -996,6 +1012,91 @@ impl<E: Element> Element for AriaDisabled<E> {
     }
 }
 
+/// How `--cached-views` draws its child view: `Always` cached, the naive pattern whose reused
+/// frames drop the child's a11y nodes, or cached only while accessibility is off.
+#[derive(Clone, Copy, Debug)]
+enum CachedViews {
+    Always,
+    UnlessA11y,
+}
+
+/// The `--cached-views` child: one `cached` button that counts a click on the demo.
+struct CachedPart {
+    demo: gpui_kit::WeakEntity<DemoView>,
+}
+
+impl Render for CachedPart {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let demo = self.demo.clone();
+        div().size_full().child(
+            Button::new("cached")
+                .accessibility_id("cached")
+                .label("Cached")
+                .on_click(move |_, _, cx| {
+                    demo.update(cx, |view, cx| {
+                        view.clicks += 1;
+                        cx.notify();
+                    })
+                    .ok();
+                }),
+        )
+    }
+}
+
+impl DemoView {
+    /// The `--cached-views` window. The first render makes the child and arms the one redraw,
+    /// which re-renders the root while the child's cache key still holds.
+    fn cached_fixture(
+        &mut self,
+        mode: CachedViews,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let part = match &self.cached_part {
+            Some(part) => part.clone(),
+            None => {
+                let demo = cx.entity().downgrade();
+                let part = cx.new(|_| CachedPart { demo });
+                self.cached_part = Some(part.clone());
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(1500))
+                        .await;
+                    this.update(cx, |view, cx| {
+                        view.redraws += 1;
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+                part
+            }
+        };
+        // A reused cached frame pushes no a11y nodes, so a screen reader (or the session's
+        // AT-SPI tree) would lose the child; draw it fresh whenever accessibility is on.
+        let cache = match mode {
+            CachedViews::Always => true,
+            CachedViews::UnlessA11y => !window.is_a11y_active(),
+        };
+        let child = gpui_kit::AnyView::from(part);
+        let child = if cache {
+            child
+                .cached(gpui_kit::StyleRefinement::default().size_full())
+                .into_any_element()
+        } else {
+            child.into_any_element()
+        };
+        v_flex()
+            .size_full()
+            .child(
+                Button::new("redraws")
+                    .accessibility_id("redraws")
+                    .label(format!("Redraws {}", self.redraws)),
+            )
+            .child(div().size_full().child(child))
+    }
+}
+
 impl Render for DemoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(delay) = self.render_delay {
@@ -1003,6 +1104,9 @@ impl Render for DemoView {
         }
         let viewport = window.viewport_size();
         self.viewport = (viewport.width.into(), viewport.height.into());
+        if let Some(mode) = self.cached_views {
+            return self.cached_fixture(mode, window, cx).into_any_element();
+        }
         if self.list {
             // The list's own scroll listener never stops propagation, so this wrapper sees
             // every wheel event too and counts the line ones a real wheel notch produces.
