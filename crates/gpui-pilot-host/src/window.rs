@@ -759,6 +759,12 @@ impl PlatformWindow for PilotWindow {
         let render_time = started.elapsed();
         // Only a lazy render is a submit alone; a readback also waited on the GPU.
         let render = image.is_none().then_some(render_time);
+        // The frame is stamped before pilot copies the scene, a cost the app never pays.
+        let now = Instant::now();
+        let work = now - state.tick_started.unwrap_or(started);
+        if let Some(recorder) = state.recorder.as_mut() {
+            recorder.frame(now, Some(FrameCost::new(work, render)));
+        }
         match image {
             Some(image) => {
                 state.readbacks += 1;
@@ -778,11 +784,6 @@ impl PlatformWindow for PilotWindow {
                     render_time,
                 });
             }
-        }
-        let now = Instant::now();
-        let work = now - state.tick_started.unwrap_or(started);
-        if let Some(recorder) = state.recorder.as_mut() {
-            recorder.frame(now, Some(FrameCost::new(work, render)));
         }
     }
 
@@ -1151,6 +1152,30 @@ pub(crate) mod tests {
             .finish(Instant::now(), None);
         assert_eq!((report.frames, report.render), (1, None));
         assert_eq!(report.warnings, ["readback_in_work"]);
+    }
+
+    #[test]
+    fn pilots_scene_copy_is_not_part_of_a_frames_work() {
+        use gpui_pilot_protocol::Recorder;
+        // A scene big enough that copying it takes far longer than the stamps around it.
+        let scene = scene_of(200_000);
+        let copying = Instant::now();
+        drop(copy_scene(&scene));
+        let copy_ms = copying.elapsed().as_secs_f64() * 1e3;
+        let (window, _) = counting_window();
+        assert!(window.start_recording(Recorder::new(Instant::now(), 60_000, 100)));
+        window.draw(&scene);
+        let report = window
+            .stop_recording()
+            .expect("recording")
+            .finish(Instant::now(), None);
+        let (work, render) = (report.work.unwrap(), report.render.unwrap());
+        assert!(
+            work.max_ms - render.max_ms < copy_ms / 2.0,
+            "work {} ms, render {} ms, a copy {copy_ms} ms",
+            work.max_ms,
+            render.max_ms
+        );
     }
 
     #[test]
