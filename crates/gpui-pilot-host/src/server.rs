@@ -64,7 +64,8 @@ const LAUNCH_FAILED: u8 = 1;
 /// Call it first thing in `main`: it rewrites the D-Bus addresses, which is only sound while
 /// the process has one thread, and exits 2 otherwise. Exits 2 without a socket or a `Hello` or
 /// on a rate outside `REFRESH_RATES_HZ`, 3 on a protocol mismatch, 1 if `open` fails or
-/// resolves to no open window.
+/// resolves to no open window. Once the app has run, the process ends inside `run` without
+/// running exit-time destructors.
 pub fn run(app: impl PilotApp) -> ExitCode {
     if let Err(error) = isolate_from_buses() {
         eprintln!("gpui-pilot: {error}");
@@ -123,7 +124,18 @@ pub fn run(app: impl PilotApp) -> ExitCode {
         };
         serve(platform, reader, writer, hello, cx);
     });
-    ExitCode::from(exit.get())
+    exit_now(exit.get())
+}
+
+/// Ends the process with `code` once stdout and stderr are flushed, running no exit-time
+/// destructors or atexit handlers: the GPU driver's threads (lavapipe compiling shaders) can
+/// outlive the app, and libc's `exit` tearing down their libraries under them corrupts the heap.
+fn exit_now(code: u8) -> ! {
+    use std::io::Write as _;
+    std::io::stdout().flush().ok();
+    std::io::stderr().flush().ok();
+    // SAFETY: `_exit` only ends the process; every reply was written to the socket unbuffered.
+    unsafe { libc::_exit(code.into()) }
 }
 
 /// Points both D-Bus addresses at nothing, so code no platform override reaches (the GPU

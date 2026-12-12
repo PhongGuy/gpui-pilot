@@ -2827,6 +2827,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pilot-protocol",
  "image",
+ "libc",
  "pilot-demo",
  "raw-window-handle",
  "rustc-hash 2.1.3",
