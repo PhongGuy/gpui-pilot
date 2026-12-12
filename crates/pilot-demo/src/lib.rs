@@ -1122,7 +1122,25 @@ impl DemoView {
                         .detach();
                     })),
             )
-            .child(div().size_full().child(child))
+            // A registered backdrop drawn before the child and under all of it: a point on the
+            // Cached button lies in both, so its hit needs the child's own a11y nodes to rank.
+            .child(
+                div()
+                    .id("cached-frame")
+                    .relative()
+                    .size_full()
+                    .child(
+                        div()
+                            .id("cached-backdrop")
+                            .test_support()
+                            .role(Role::Group)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                    )
+                    .child(child),
+            )
     }
 }
 
