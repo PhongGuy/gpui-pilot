@@ -556,7 +556,7 @@ impl PilotWindow {
     }
 }
 
-/// How long a tick waits for an overdue notch, and how often it looks again.
+// How long a tick waits for an overdue notch, and how often it looks again.
 const NOTCH_HOLD: Duration = Duration::from_millis(20);
 const NOTCH_POLL: Duration = Duration::from_micros(250);
 
