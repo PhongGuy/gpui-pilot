@@ -19,7 +19,7 @@ use gpui_kit::{
     PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowVisibility,
 };
-use gpui_pilot_protocol::Recorder;
+use gpui_pilot_protocol::{FrameCost, Recorder};
 use image::RgbaImage;
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
@@ -735,7 +735,8 @@ impl PlatformWindow for PilotWindow {
     // is kept and `last_frame` reads it back on demand, so a frame nobody looks at costs no
     // GPU wait. A render error keeps the previous frame, so the agent sees the last good
     // pixels rather than none, and is kept so settle does not trust them. A running recording
-    // stamps each good frame with the work since its tick began.
+    // stamps each good frame with the work since its tick began and, when it did not read
+    // back, the render submit within it.
     fn draw(&self, scene: &Scene) {
         let seq = self.last_seq().map_or(1, |seq| seq + 1);
         let mut state = self.0.borrow_mut();
@@ -756,6 +757,14 @@ impl PlatformWindow for PilotWindow {
         };
         state.render_error = None;
         let render_time = started.elapsed();
+        // Only a lazy render is a submit alone; a readback also waited on the GPU.
+        let render = image.is_none().then_some(render_time);
+        // The frame is stamped before pilot copies the scene, a cost the app never pays.
+        let now = Instant::now();
+        let work = now - state.tick_started.unwrap_or(started);
+        if let Some(recorder) = state.recorder.as_mut() {
+            recorder.frame(now, Some(FrameCost::new(work, render)));
+        }
         match image {
             Some(image) => {
                 state.readbacks += 1;
@@ -775,11 +784,6 @@ impl PlatformWindow for PilotWindow {
                     render_time,
                 });
             }
-        }
-        let now = Instant::now();
-        let work = now - state.tick_started.unwrap_or(started);
-        if let Some(recorder) = state.recorder.as_mut() {
-            recorder.frame(now, Some(work));
         }
     }
 
@@ -1130,7 +1134,48 @@ pub(crate) mod tests {
             .finish(Instant::now(), None);
         assert_eq!(report.frames, 2);
         assert_eq!(report.work.expect("headless work").count, 2);
+        assert_eq!(report.render.expect("an unwatched render").count, 2);
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         assert!(window.stop_recording().is_none());
+    }
+
+    #[test]
+    fn a_recorded_draw_that_reads_back_has_no_render_and_says_so() {
+        use gpui_pilot_protocol::Recorder;
+        let (window, _) = counting_window();
+        let _watcher = window.ticks();
+        assert!(window.start_recording(Recorder::new(Instant::now(), 60_000, 100)));
+        window.draw(&scene_of(1));
+        let report = window
+            .stop_recording()
+            .expect("recording")
+            .finish(Instant::now(), None);
+        assert_eq!((report.frames, report.render), (1, None));
+        assert_eq!(report.warnings, ["readback_in_work"]);
+    }
+
+    #[test]
+    fn pilots_scene_copy_is_not_part_of_a_frames_work() {
+        use gpui_pilot_protocol::Recorder;
+        // A scene big enough that copying it takes far longer than the stamps around it.
+        let scene = scene_of(200_000);
+        let copying = Instant::now();
+        drop(copy_scene(&scene));
+        let copy_ms = copying.elapsed().as_secs_f64() * 1e3;
+        let (window, _) = counting_window();
+        assert!(window.start_recording(Recorder::new(Instant::now(), 60_000, 100)));
+        window.draw(&scene);
+        let report = window
+            .stop_recording()
+            .expect("recording")
+            .finish(Instant::now(), None);
+        let (work, render) = (report.work.unwrap(), report.render.unwrap());
+        assert!(
+            work.max_ms - render.max_ms < copy_ms / 2.0,
+            "work {} ms, render {} ms, a copy {copy_ms} ms",
+            work.max_ms,
+            render.max_ms
+        );
     }
 
     #[test]

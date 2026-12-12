@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use gpui_pilot_protocol::stats::MAX_STAMPS;
-use gpui_pilot_protocol::{BuildInfo, FrameReport, Recorder, Spread};
+use gpui_pilot_protocol::{BuildInfo, FrameCost, FrameReport, Recorder, Spread};
 use serde_json::json;
 
 fn us(t0: Instant, micros: u64) -> Instant {
@@ -89,7 +89,7 @@ fn work_and_build_raise_their_warnings() {
     let t0 = Instant::now();
     let mut recorder = Recorder::new(t0, 144_000, 100);
     for (millis, work) in [(0.0, 5), (7.0, 8), (14.0, 9)] {
-        recorder.frame(ms(t0, millis), Some(Duration::from_millis(work)));
+        recorder.frame(ms(t0, millis), cost(work, Some(1)));
     }
     let report = recorder.finish(ms(t0, 20.0), Some(BuildInfo::new("0", true)));
     assert_eq!(spread(&report.work), (3, 8.0, 9.0, 9.0, 9.0));
@@ -99,7 +99,7 @@ fn work_and_build_raise_their_warnings() {
         assert_eq!(report.warnings, ["work_exceeds_budget"], "{level}");
     }
     let mut quick = Recorder::new(t0, 144_000, 100);
-    quick.frame(t0, Some(Duration::from_millis(1)));
+    quick.frame(t0, cost(1, Some(1)));
     let report = quick.finish(ms(t0, 5.0), Some(BuildInfo::new("3", true)));
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 }
@@ -165,6 +165,7 @@ fn the_report_keeps_nulls_and_omits_absent_work_and_build() {
         !object.contains_key("work") && !object.contains_key("build"),
         "{value}"
     );
+    assert!(!object.contains_key("render"), "{value}");
     assert_eq!(value["warnings"], json!([]));
     assert_eq!(
         serde_json::from_value::<FrameReport>(value).unwrap(),
@@ -177,4 +178,64 @@ fn the_report_keeps_nulls_and_omits_absent_work_and_build() {
         value["intervals"],
         json!({"count": 3, "median_ms": 16.667, "p95_ms": 36.667, "p99_ms": 36.667, "max_ms": 36.667})
     );
+}
+
+fn cost(work_ms: u64, render_ms: Option<u64>) -> Option<FrameCost> {
+    Some(FrameCost::new(
+        Duration::from_millis(work_ms),
+        render_ms.map(Duration::from_millis),
+    ))
+}
+
+#[test]
+fn render_spreads_the_frames_that_did_not_read_back() {
+    let t0 = Instant::now();
+    let mut recorder = Recorder::new(t0, 60_000, 100);
+    for (millis, work, render) in [(0.0, 5, Some(1)), (16.0, 6, Some(3)), (33.0, 7, Some(2))] {
+        recorder.frame(ms(t0, millis), cost(work, render));
+    }
+    let report = recorder.finish(ms(t0, 40.0), None);
+    assert_eq!(spread(&report.work), (3, 6.0, 7.0, 7.0, 7.0));
+    assert_eq!(spread(&report.render), (3, 2.0, 3.0, 3.0, 3.0));
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+
+    // A frame that read back has work but no render, and the report says so.
+    recorder.frame(ms(t0, 50.0), cost(9, None));
+    let report = recorder.finish(ms(t0, 60.0), None);
+    assert_eq!((report.frames, spread(&report.render).0), (4, 3));
+    assert_eq!(report.warnings, ["readback_in_work"]);
+}
+
+#[test]
+fn render_is_absent_when_no_frame_measured_it() {
+    let t0 = Instant::now();
+    let mut read_back = Recorder::new(t0, 60_000, 100);
+    read_back.frame(t0, cost(4, None));
+    let report = read_back.finish(ms(t0, 20.0), None);
+    assert_eq!((report.work.is_some(), report.render.clone()), (true, None));
+    assert_eq!(report.warnings, ["readback_in_work"]);
+
+    // A session frame carries no cost at all: neither a render nor a readback warning.
+    let mut session = Recorder::new(t0, 60_000, 100);
+    session.frame(t0, None);
+    let report = session.finish(ms(t0, 20.0), None);
+    assert_eq!(report.render, None);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_report_without_render_deserializes_and_none_writes_no_key() {
+    let mut recorder = Recorder::new(Instant::now(), 60_000, 100);
+    recorder.frame(Instant::now(), cost(2, Some(1)));
+    let report = recorder.finish(Instant::now(), None);
+    let mut value = serde_json::to_value(&report).unwrap();
+    assert_eq!(
+        value["render"],
+        json!({"count": 1, "median_ms": 1.0, "p95_ms": 1.0, "p99_ms": 1.0, "max_ms": 1.0})
+    );
+    value.as_object_mut().unwrap().remove("render");
+    let old = serde_json::from_value::<FrameReport>(value).unwrap();
+    assert_eq!(old.render, None);
+    let written = serde_json::to_value(&old).unwrap();
+    assert!(written.get("render").is_none(), "{written}");
 }
