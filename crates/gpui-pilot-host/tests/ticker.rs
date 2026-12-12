@@ -62,3 +62,38 @@ fn the_ticker_wakes_on_its_deadlines_at_every_rate() {
         }
     }
 }
+
+// A wheel event queued before the vblank reaches a real client before its frame callback, so a
+// tick never overtakes a notch already due while the hold (20 ms) lasts. A test body resuming
+// past the hold says nothing, so the count is only checked when it resumed within it.
+#[test]
+fn a_tick_waits_for_a_notch_already_due() {
+    let (held, resumed) = with_demo_at(640., 400., 1.0, 240, |h| async move {
+        first_frame(&h).await;
+        let window = h.pilot_window();
+        let mut ticks = window.ticks();
+        let due = Instant::now();
+        window.set_notch_due(Some(due));
+        while ticks.try_recv().is_ok() {}
+        // Two and more 240 Hz deadlines pass while the notch stays unsent.
+        h.cx.background_executor()
+            .timer(Duration::from_millis(10))
+            .await;
+        let resumed = due.elapsed();
+        let mut held = 0;
+        while ticks.try_recv().is_ok() {
+            held += 1;
+        }
+        window.set_notch_due(None);
+        ticks
+            .next()
+            .await
+            .expect("ticks resume once the notch is sent");
+        (held, resumed)
+    });
+    if resumed >= Duration::from_millis(20) {
+        eprintln!("resumed {resumed:?} after the notch was due, past the hold: not checked");
+        return;
+    }
+    assert_eq!(held, 0, "ticks ran while a notch was due");
+}

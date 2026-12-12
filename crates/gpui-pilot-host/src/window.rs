@@ -94,6 +94,8 @@ struct State {
     render_error: Option<String>,
     ticks: Vec<mpsc::UnboundedSender<Option<u64>>>,
     last_wake: Option<(Instant, Instant)>,
+    /// When the wheel notch being sent is due; the ticker holds a tick while it is overdue.
+    notch_due: Option<Instant>,
     /// When the current tick began, so a draw inside it counts the app's work as well.
     tick_started: Option<Instant>,
     recorder: Option<Recorder>,
@@ -161,6 +163,7 @@ impl PilotWindow {
             render_error: None,
             ticks: Vec::new(),
             last_wake: None,
+            notch_due: None,
             tick_started: None,
             recorder: None,
             activated: false,
@@ -211,10 +214,22 @@ impl PilotWindow {
                     if deadline > now {
                         timers.timer(deadline - now).await;
                     }
-                    let Some(window) = weak.upgrade() else {
+                    let Some(mut window) = weak.upgrade() else {
                         break;
                     };
-                    window.0.borrow_mut().last_wake = Some((deadline, Instant::now()));
+                    let woke = Instant::now();
+                    window.0.borrow_mut().last_wake = Some((deadline, woke));
+                    // Wheel events queued before a vblank reach a real client before its frame
+                    // callback, so a notch already due goes out first; its sender's wake can lag
+                    // the frame clock's by milliseconds. The bound keeps a stuck sender harmless.
+                    while window.notch_overdue() && woke.elapsed() < NOTCH_HOLD {
+                        drop(window);
+                        timers.timer(NOTCH_POLL).await;
+                        let Some(again) = weak.upgrade() else {
+                            return;
+                        };
+                        window = again;
+                    }
                     window.tick();
                     n = next_deadline(n, t0.elapsed(), refresh_hz);
                 }
@@ -464,6 +479,18 @@ impl PilotWindow {
         self.0.borrow_mut().recorder.take()
     }
 
+    /// Marks when the next wheel notch is due, or `None` once the last is sent.
+    pub fn set_notch_due(&self, due: Option<Instant>) {
+        self.0.borrow_mut().notch_due = due;
+    }
+
+    fn notch_overdue(&self) -> bool {
+        self.0
+            .borrow()
+            .notch_due
+            .is_some_and(|due| due <= Instant::now())
+    }
+
     /// Stamps one notch into the running recording, if any.
     pub fn record_notch(&self, scheduled: Instant, sent: Instant) {
         if let Some(recorder) = self.0.borrow_mut().recorder.as_mut() {
@@ -528,6 +555,10 @@ impl PilotWindow {
         self.0.borrow_mut().request_frame = Some(request_frame);
     }
 }
+
+// How long a tick waits for an overdue notch, and how often it looks again.
+const NOTCH_HOLD: Duration = Duration::from_millis(20);
+const NOTCH_POLL: Duration = Duration::from_micros(250);
 
 /// Offset of deadline `n` from the ticker's start, in whole nanoseconds so the grid never drifts.
 fn deadline_offset(n: u64, refresh_hz: u32) -> Duration {
