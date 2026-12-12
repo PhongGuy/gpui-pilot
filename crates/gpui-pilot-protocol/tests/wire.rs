@@ -3,10 +3,10 @@ use std::time::{Duration, Instant};
 
 use gpui_pilot_protocol::{
     Answered, Appearance, BackendFrame, BuildInfo, COMPOSE_VERSION, ClientFrame, ComposeEnd,
-    DEFAULT_REFRESH_HZ, DialogInfo, DialogLevel, ErrorCode, FrameError, KEY_HOLD_VERSION, KeyPhase,
-    LaunchParams, Modifier, MouseButton, Node, Outcome, PROTOCOL_VERSION, PickAnswer, PilotError,
-    PromptInfo, PromptKind, REFRESH_RATES_HZ, Recorder, Rect, Reply, Request, Segment, Target,
-    WaitUntil, Wheel, WindowInfo, read_line, write_line,
+    DEFAULT_REFRESH_HZ, DialogInfo, DialogLevel, ErrorCode, FrameCost, FrameError,
+    KEY_HOLD_VERSION, KeyPhase, LaunchParams, Modifier, MouseButton, Node, Outcome,
+    PROTOCOL_VERSION, PickAnswer, PilotError, PromptInfo, PromptKind, REFRESH_RATES_HZ, Recorder,
+    Rect, Reply, Request, Segment, Target, WaitUntil, Wheel, WindowInfo, read_line, write_line,
 };
 use serde_json::{Value, json};
 
@@ -528,7 +528,10 @@ fn version_seven_records_frames_and_sends_wheel_notches() {
     let mut recorder = Recorder::new(t0, 144_000, 100);
     recorder.frame(
         t0 + Duration::from_millis(7),
-        Some(Duration::from_millis(2)),
+        Some(FrameCost::new(
+            Duration::from_millis(2),
+            Some(Duration::from_millis(1)),
+        )),
     );
     let report = recorder.finish(
         t0 + Duration::from_millis(10),

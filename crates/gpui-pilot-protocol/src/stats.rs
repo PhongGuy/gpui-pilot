@@ -57,6 +57,10 @@ pub struct FrameReport {
     pub send_lag_max_ms: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<Spread>,
+    /// The renderer's encode and submit of each frame that did not read pixels back; the GPU's
+    /// own completion is not in it. Absent when no recorded frame measured it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render: Option<Spread>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<BuildInfo>,
     /// True: the host pinned GPUI's accessibility on for every recorded frame. Absent means not
@@ -66,6 +70,22 @@ pub struct FrameReport {
     pub warnings: Vec<String>,
 }
 
+/// What one headless frame cost: the work since its tick began, and the renderer's submit
+/// within it, `None` when the frame read its pixels back and so also waited on the GPU.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameCost {
+    pub work: Duration,
+    pub render: Option<Duration>,
+}
+
+impl FrameCost {
+    /// A frame's work and, when it did not read back, its render submit.
+    pub fn new(work: Duration, render: Option<Duration>) -> Self {
+        Self { work, render }
+    }
+}
+
 /// One recording: frame stamps (with the work behind each, headless only) and notch stamps.
 #[derive(Debug)]
 pub struct Recorder {
@@ -73,7 +93,7 @@ pub struct Recorder {
     refresh_mhz: u32,
     idle_ms: u64,
     a11y: bool,
-    frames: Vec<(Instant, Option<Duration>)>,
+    frames: Vec<(Instant, Option<FrameCost>)>,
     notches: Vec<(Instant, Instant)>,
     ended: bool,
     truncated: bool,
@@ -101,9 +121,9 @@ impl Recorder {
     }
 
     /// Stamps a drawn frame; once ended or full the stamp is dropped and the recording truncated.
-    pub fn frame(&mut self, at: Instant, work: Option<Duration>) {
+    pub fn frame(&mut self, at: Instant, cost: Option<FrameCost>) {
         if self.accepts(self.frames.len()) {
-            self.frames.push((at, work));
+            self.frames.push((at, cost));
         }
     }
 
@@ -180,9 +200,13 @@ impl Recorder {
         let works: Vec<f64> = self
             .frames
             .iter()
-            .filter_map(|(_, w)| w.map(millis))
+            .filter_map(|(_, cost)| cost.map(|c| millis(c.work)))
             .collect();
         let work_median = percentile(&sorted(&works), 50);
+        // Only lazy frames measure a render; a costed frame without one waited on a readback.
+        let costs = || self.frames.iter().filter_map(|(_, cost)| *cost);
+        let renders: Vec<f64> = costs().filter_map(|c| c.render.map(millis)).collect();
+        let read_back = costs().any(|c| c.render.is_none());
 
         let mut warnings = Vec::new();
         let unoptimised = build
@@ -197,6 +221,9 @@ impl Recorder {
         }
         if self.truncated {
             warnings.push("truncated".to_owned());
+        }
+        if read_back {
+            warnings.push("readback_in_work".to_owned());
         }
 
         FrameReport {
@@ -215,6 +242,7 @@ impl Recorder {
             late,
             send_lag_max_ms: send_lag_max.map(round),
             work: spread(&works),
+            render: spread(&renders),
             build,
             a11y: self.a11y,
             warnings,

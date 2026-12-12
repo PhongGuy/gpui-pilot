@@ -189,6 +189,44 @@ fn a_recorded_scroll_that_waits_on_nothing_reads_no_pixels_back() {
 }
 
 #[test]
+fn an_unwatched_recording_measures_each_render_within_its_work() {
+    let report = with_demo(640., 400., 1.0, |mut h| async move {
+        scroll_unwatched(&mut h).await.1
+    });
+    assert!(report.frames >= 20, "{}", report.frames);
+    let work = report.work.as_ref().expect("work");
+    let render = report.render.as_ref().expect("render");
+    assert_eq!(render.count, report.frames);
+    assert!(
+        render.median_ms <= work.median_ms
+            && render.p95_ms <= work.p95_ms
+            && render.max_ms <= work.max_ms,
+        "render {render:?}, work {work:?}"
+    );
+    assert!(
+        !report.warnings.contains(&"readback_in_work".to_owned()),
+        "{:?}",
+        report.warnings
+    );
+}
+
+#[test]
+fn a_slow_app_render_counts_in_work_but_not_in_render() {
+    if load::timing_skipped("a_slow_app_render_counts_in_work_but_not_in_render") {
+        return;
+    }
+    let report = with_demo(640., 400., 1.0, |mut h| async move {
+        show_list(&mut h, 30).await;
+        let pilot = Pilot::new(h.platform.clone());
+        record(&mut h, &pilot, notches(10, 17)).await
+    });
+    let load = load::report();
+    let (work, render) = (report.work.expect("work"), report.render.expect("render"));
+    assert!(work.median_ms >= 30.0, "work {work:?}; {load}");
+    assert!(render.median_ms < 30.0, "render {render:?}; {load}");
+}
+
+#[test]
 fn a_screenshot_after_unwatched_draws_shows_the_latest_frame() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("list.png");

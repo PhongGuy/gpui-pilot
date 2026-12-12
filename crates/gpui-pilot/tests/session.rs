@@ -633,6 +633,10 @@ async fn session_frames_follow_the_output_under_fast_notches() {
         report.get("work").is_none() && report.get("build").is_none(),
         "{report}"
     );
+    assert!(
+        report.get("render").is_none(),
+        "session frames measure no render: {report}"
+    );
     assert_eq!(report["warnings"], json!([]), "{report}");
     pilot.ok("close", json!({})).await;
 }

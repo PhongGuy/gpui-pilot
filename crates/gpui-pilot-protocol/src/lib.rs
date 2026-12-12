@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod stats;
 
-pub use stats::{BuildInfo, FrameReport, Recorder, Spread};
+pub use stats::{BuildInfo, FrameCost, FrameReport, Recorder, Spread};
 
 /// The protocol revision both ends must agree on in `hello`.
 pub const PROTOCOL_VERSION: u32 = 16;

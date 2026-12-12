@@ -873,6 +873,10 @@ async fn frames_record_a_notch_scroll_and_report_the_build() {
         );
     }
     assert!(report["intervals"]["median_ms"].is_number(), "{report}");
+    assert_eq!(
+        report["render"]["count"], report["frames"],
+        "the server passes the render spread through: {report}"
+    );
     assert!(
         common::text(&result).starts_with("frames: "),
         "{}",
