@@ -888,8 +888,11 @@ impl Pilot {
         let events = notch_events(acted.at, wheel.notches_x, wheel.notches_y, modifiers, base);
         let period = Duration::from_millis(wheel.notch_ms);
         let first = Instant::now();
+        // The ticker holds a frame while a notch is overdue; the guard clears that on any exit.
+        let _due = NotchDue(window);
         for (i, notch) in events.notches.into_iter().enumerate() {
             let scheduled = first + period * i as u32;
+            window.set_notch_due(Some(scheduled));
             let now = Instant::now();
             // A notch already overdue goes out at once, so a backlog may coalesce into one draw.
             if scheduled > now {
@@ -1310,6 +1313,15 @@ fn held_events(
         }
     }
     Ok((next, events))
+}
+
+/// Clears the window's due notch when a notch run ends, early returns included.
+struct NotchDue<'a>(&'a PilotWindow);
+
+impl Drop for NotchDue<'_> {
+    fn drop(&mut self) {
+        self.0.set_notch_due(None);
+    }
 }
 
 /// Runs `f` on the window inside one app update; a closed window or a quitting app is
