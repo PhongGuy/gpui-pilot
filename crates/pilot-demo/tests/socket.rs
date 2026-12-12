@@ -435,6 +435,44 @@ fn an_open_resolving_to_a_closed_window_is_launch_failed_and_exit_one() {
     );
 }
 
+// Exit-time destructors race the GPU driver's own threads, which may still be compiling
+// shaders, and corrupt the heap; so neither a failed launch nor a close may run them.
+#[test]
+fn the_host_exits_without_running_exit_time_destructors() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, extra, request, code) in [
+        ("closed", Some("--open-closed"), None, 1),
+        ("close", None, Some(Request::Close), 0),
+    ] {
+        let marker = dir.path().join(format!("{name}.marker"));
+        let run = dir.path().join(name);
+        std::fs::create_dir_all(&run).unwrap();
+        let mut host = spawn_host(&run);
+        let mut args = vec!["--exit-marker".into(), marker.display().to_string()];
+        args.extend(extra.map(String::from));
+        let launch = LaunchParams::new(640.0, 400.0, 1.0, run.join("data"), args);
+        let hello = Request::Hello {
+            version: PROTOCOL_VERSION,
+            launch,
+        };
+        let outcome = call(&mut host, 1, hello);
+        assert_eq!(
+            matches!(outcome, Outcome::Ok(_)),
+            request.is_some(),
+            "{name}"
+        );
+        if let Some(request) = request {
+            assert!(
+                matches!(call(&mut host, 2, request), Outcome::Ok(_)),
+                "{name}"
+            );
+        }
+        let status = exit_within(&mut host, Duration::from_secs(10));
+        assert_eq!(status.code(), Some(code), "{name}");
+        assert!(!marker.exists(), "{name}: the host's exit ran destructors");
+    }
+}
+
 #[test]
 fn hello_waits_for_an_open_that_resolves_late() {
     let dir = tempfile::tempdir().unwrap();

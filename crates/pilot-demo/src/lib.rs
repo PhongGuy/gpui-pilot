@@ -2078,6 +2078,24 @@ impl DemoView {
     }
 }
 
+/// Writes its path when dropped. Held in a main-thread local, it is dropped only by libc's
+/// `exit`, which runs thread-local destructors before the atexit handlers.
+struct ExitMarker(PathBuf);
+
+impl Drop for ExitMarker {
+    fn drop(&mut self) {
+        std::fs::write(&self.0, b"exit ran destructors\n").ok();
+    }
+}
+
+thread_local! {
+    static EXIT_MARKER: std::cell::RefCell<Option<ExitMarker>> = const { std::cell::RefCell::new(None) };
+}
+
+fn arm_exit_marker(path: PathBuf) {
+    EXIT_MARKER.with(|marker| *marker.borrow_mut() = Some(ExitMarker(path)));
+}
+
 /// pilot-demo's opt-in: the kit's assets, the kit's init, and the demo window.
 pub struct Demo;
 
@@ -2098,12 +2116,20 @@ impl gpui_pilot_host::PilotApp for Demo {
     /// fixture on `--context-menu`, only the compose fixture on `--compose`, and the canvas
     /// fixture on `--board`. `--fail-open` fails the open without a window, and `--open-closed`
     /// removes the window before resolving to its stale handle; `--open-delay-ms <n>` waits
-    /// `n` ms before opening.
+    /// `n` ms before opening. `--exit-marker <path>` writes `path` from an exit-time
+    /// destructor, which shows whether the host's exit ran them.
     fn open(
         &self,
         launch: gpui_pilot_host::Launch,
         cx: &mut App,
     ) -> Task<anyhow::Result<AnyWindowHandle>> {
+        if let Some(pair) = launch
+            .args
+            .windows(2)
+            .find(|pair| pair[0] == "--exit-marker")
+        {
+            arm_exit_marker(PathBuf::from(&pair[1]));
+        }
         if launch.args.iter().any(|arg| arg == "--fail-open") {
             return Task::ready(Err(anyhow::anyhow!(
                 "pilot-demo: open failed as --fail-open asked"
