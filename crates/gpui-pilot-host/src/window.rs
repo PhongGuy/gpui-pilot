@@ -26,6 +26,8 @@ use raw_window_handle::{
 };
 use rustc_hash::FxHasher;
 
+use crate::phases::PhaseTrace;
+
 /// One presented frame: its pixels at device resolution, its position in the window's
 /// present order, and how long its present took to render (and read back, when it was read
 /// back as it was drawn). Its pixel hash is computed on demand.
@@ -99,6 +101,8 @@ struct State {
     /// When the current tick began, so a draw inside it counts the app's work as well.
     tick_started: Option<Instant>,
     recorder: Option<Recorder>,
+    /// GPUI's trace, on for as long as `recorder` runs.
+    trace: Option<PhaseTrace>,
     activated: bool,
     /// The first tick's activation has run; later ticks leave `activated` to `set_active`.
     first_tick_done: bool,
@@ -166,6 +170,7 @@ impl PilotWindow {
             notch_due: None,
             tick_started: None,
             recorder: None,
+            trace: None,
             activated: false,
             first_tick_done: false,
             title: String::new(),
@@ -321,6 +326,11 @@ impl PilotWindow {
     /// Runs GPUI's close callback once, which removes the window; false when it already ran
     /// or GPUI never registered one. Call it outside any GPUI update.
     pub(crate) fn close(&self) -> bool {
+        // A recording ends with its window, so its trace ends here even when no callback runs.
+        let trace = self.0.borrow_mut().trace.take();
+        if let Some(trace) = trace {
+            trace.end();
+        }
         let Some(callback) = self.0.borrow_mut().close.take() else {
             return false;
         };
@@ -466,6 +476,7 @@ impl PilotWindow {
             return false;
         }
         state.recorder = Some(recorder);
+        state.trace = Some(PhaseTrace::start());
         true
     }
 
@@ -476,7 +487,14 @@ impl PilotWindow {
 
     /// Ends the running recording and hands it back.
     pub fn stop_recording(&self) -> Option<Recorder> {
-        self.0.borrow_mut().recorder.take()
+        let (recorder, trace) = {
+            let mut state = self.0.borrow_mut();
+            (state.recorder.take(), state.trace.take())
+        };
+        if let Some(trace) = trace {
+            trace.end();
+        }
+        recorder
     }
 
     /// Marks when the next wheel notch is due, or `None` once the last is sent.
@@ -766,8 +784,8 @@ impl PlatformWindow for PilotWindow {
     // is kept and `last_frame` reads it back on demand, so a frame nobody looks at costs no
     // GPU wait. A render error keeps the previous frame, so the agent sees the last good
     // pixels rather than none, and is kept so settle does not trust them. A running recording
-    // stamps each good frame with the work since its tick began and, when it did not read
-    // back, the render submit within it.
+    // stamps each good frame with the work since its tick began, GPUI's draw phases when GPUI
+    // drew within that tick and, when it did not read back, the render submit within it.
     fn draw(&self, scene: &Scene) {
         let seq = self.last_seq().map_or(1, |seq| seq + 1);
         let mut state = self.0.borrow_mut();
@@ -792,9 +810,17 @@ impl PlatformWindow for PilotWindow {
         let render = image.is_none().then_some(render_time);
         // The frame is stamped before pilot copies the scene, a cost the app never pays.
         let now = Instant::now();
-        let work = now - state.tick_started.unwrap_or(started);
+        let since = state.tick_started.unwrap_or(started);
+        let work = now - since;
+        // Drained on every present, found or not, so stale events never pile up; only a draw
+        // GPUI made within this tick describes this frame.
+        let window_id = state.handle.window_id();
+        let phases = state
+            .trace
+            .as_mut()
+            .and_then(|trace| trace.phases_since(window_id, since));
         if let Some(recorder) = state.recorder.as_mut() {
-            recorder.frame(now, Some(FrameCost::new(work, render)));
+            recorder.frame(now, Some(FrameCost::new(work, render).with_phases(phases)));
         }
         match image {
             Some(image) => {
@@ -1168,6 +1194,17 @@ pub(crate) mod tests {
         assert_eq!(report.render.expect("an unwatched render").count, 2);
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         assert!(window.stop_recording().is_none());
+    }
+
+    #[test]
+    fn a_present_gpui_did_not_draw_records_no_phases() {
+        use gpui_pilot_protocol::Recorder;
+        let window = solid_window(Rc::new(Cell::new(1)), 8., 9.);
+        assert!(window.start_recording(Recorder::new(Instant::now(), 60_000, 100)));
+        window.draw(&Scene::default());
+        let recorder = window.stop_recording().expect("recording");
+        assert_eq!(recorder.frame_costs().len(), 1);
+        assert_eq!(recorder.finish(Instant::now(), None).phases, None);
     }
 
     #[test]

@@ -12,10 +12,41 @@ const _: fn() -> bool = gpui_kit::trace_enabled;
 const _: fn() -> FrameTimingCollector = FrameTimingCollector::new;
 const _: fn(&mut FrameTimingCollector) -> Vec<FrameEvent> = FrameTimingCollector::collect_unseen;
 
+/// GPUI's trace for one recording: on at start, off at end only if start turned it on.
+pub(crate) struct PhaseTrace {
+    collector: FrameTimingCollector,
+    enabled_here: bool,
+}
+
+impl PhaseTrace {
+    /// Turns GPUI's trace on and starts reading its frame ring from now.
+    // The collector comes after the switch: turning trace off resets the ring's count, so a
+    // collector from before would skip the first draws.
+    pub(crate) fn start() -> Self {
+        let enabled_here = !gpui_kit::trace_enabled();
+        gpui_kit::set_trace_enabled(true);
+        Self {
+            collector: FrameTimingCollector::new(),
+            enabled_here,
+        }
+    }
+
+    /// Drains GPUI's new frame events and picks `window`'s phases drawn since `since`.
+    pub(crate) fn phases_since(&mut self, window: WindowId, since: Instant) -> Option<Phases> {
+        drawn_phases(&self.collector.collect_unseen(), window, since)
+    }
+
+    /// Turns GPUI's trace off, unless the app had it on before the recording.
+    pub(crate) fn end(self) {
+        if self.enabled_here {
+            gpui_kit::set_trace_enabled(false);
+        }
+    }
+}
+
 /// The phases of the last `Draw` of `window` that started at or after `since`.
 // A draw that started before the tick belongs to an earlier frame, and a later draw in the same
 // tick replaces what an earlier one painted, so only the last one describes this frame.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn drawn_phases(
     events: &[FrameEvent],
     window: WindowId,

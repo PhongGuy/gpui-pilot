@@ -1,0 +1,197 @@
+//! GPUI's draw phases in headless recordings. GPUI's trace switch and frame ring are process
+//! statics and window ids repeat across the apps these tests run side by side, so every test
+//! holds `serial()`.
+
+mod common;
+
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+use common::{Harness, first_frame, with_demo};
+use gpui_kit::{AppContext as _, QuitMode, set_trace_enabled, trace_enabled};
+use gpui_pilot_host::{Pilot, dispatch_keystrokes, parse_keys, settle};
+use gpui_pilot_protocol::{FrameCost, Outcome, Reply, Request, Target, Wheel};
+
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+async fn idle(h: &Harness, ms: u64) {
+    h.cx.background_executor()
+        .timer(Duration::from_millis(ms))
+        .await;
+}
+
+async fn show_list(h: &mut Harness) {
+    first_frame(h).await;
+    h.demo.update(&mut h.cx, |demo, cx| {
+        demo.list = true;
+        cx.notify();
+    });
+    let window = h.pilot_window();
+    let shown = settle(&h.platform, &window, &h.cx, Duration::from_secs(5)).await;
+    assert!(shown.settled, "the list settles");
+}
+
+async fn start(h: &mut Harness, pilot: &Pilot) {
+    let started = pilot
+        .handle(
+            Request::FramesStart {
+                idle_ms: 100,
+                a11y: false,
+            },
+            &mut h.cx,
+        )
+        .await;
+    assert!(
+        matches!(started, Outcome::Ok(Reply::FramesStarted { .. })),
+        "{started:?}"
+    );
+}
+
+/// Ends the recording on the window itself, so the test reads each frame's cost.
+fn stop_costs(h: &Harness) -> Vec<Option<FrameCost>> {
+    h.pilot_window()
+        .stop_recording()
+        .expect("a recording")
+        .frame_costs()
+}
+
+fn notches(n: i32) -> Request {
+    Request::Scroll {
+        target: Target::Point { x: 320., y: 200. },
+        dx: 0.,
+        dy: 0.,
+        modifiers: Vec::new(),
+        wheel: Some(Wheel::new(0, n, 17)),
+        timeout_ms: 1000,
+        settle_ms: 0,
+    }
+}
+
+#[test]
+fn a_key_draw_the_next_tick_only_presents_carries_no_phases() {
+    let _serial = serial();
+    let costs = with_demo(640., 400., 1.0, |mut h| async move {
+        show_list(&mut h).await;
+        // Let GPUI's present sustain after the list's own input run out.
+        idle(&h, 1200).await;
+        let pilot = Pilot::new(h.platform.clone());
+        start(&mut h, &pilot).await;
+        // A dirty window draws on key dispatch without presenting; an unbound key dirties
+        // nothing more, so the next tick only presents that earlier draw.
+        let keys = parse_keys("f19").unwrap();
+        h.cx.update_window(h.window.into(), |_, window, cx| {
+            window.refresh();
+            dispatch_keystrokes(window, cx, keys);
+        })
+        .unwrap();
+        idle(&h, 300).await;
+        stop_costs(&h)
+    });
+    assert!(!costs.is_empty(), "the key's draw was presented");
+    assert!(
+        costs.iter().all(|c| c.is_some_and(|c| c.phases.is_none())),
+        "{costs:?}"
+    );
+}
+
+#[test]
+fn each_phased_frame_fits_its_work_and_a_second_recording_has_phases_from_frame_one() {
+    let _serial = serial();
+    let recordings = with_demo(640., 400., 1.0, |mut h| async move {
+        show_list(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let mut recordings = Vec::new();
+        for _ in 0..2 {
+            idle(&h, 1200).await;
+            start(&mut h, &pilot).await;
+            let done = pilot.handle(notches(20), &mut h.cx).await;
+            assert!(matches!(done, Outcome::Ok(_)), "{done:?}");
+            recordings.push(stop_costs(&h));
+        }
+        recordings
+    });
+    for costs in &recordings {
+        let phased: Vec<FrameCost> = costs
+            .iter()
+            .flatten()
+            .filter(|c| c.phases.is_some())
+            .copied()
+            .collect();
+        assert!(
+            phased.len() >= 10,
+            "{} of {} frames carry phases",
+            phased.len(),
+            costs.len()
+        );
+        for cost in &phased {
+            let p = cost.phases.unwrap();
+            assert!(
+                p.request_layout + p.prepaint + p.paint <= cost.work,
+                "{cost:?}"
+            );
+        }
+    }
+    // A collector kept from the first recording would skip about as many draws as that
+    // recording pushed events (two per frame, so 20 or more); a stray present-only frame
+    // ahead of the first notch's draw may shift the first phased frame by one or two.
+    let first_phased = recordings[1]
+        .iter()
+        .position(|c| c.is_some_and(|c| c.phases.is_some()));
+    assert!(
+        first_phased.is_some_and(|at| at < 3),
+        "the second recording's first phased frame is at {first_phased:?}: {:?}",
+        recordings[1]
+    );
+}
+
+#[test]
+fn stop_and_close_leave_trace_as_start_found_it() {
+    let _serial = serial();
+    let states = with_demo(640., 400., 1.0, |mut h| async move {
+        first_frame(&h).await;
+        // Removing the last window would otherwise quit the test's app.
+        h.cx.update(|cx| cx.set_quit_mode(QuitMode::Explicit));
+        let pilot = Pilot::new(h.platform.clone());
+        let before = trace_enabled();
+        start(&mut h, &pilot).await;
+        let during = trace_enabled();
+        let stopped = pilot.handle(Request::FramesStop, &mut h.cx).await;
+        assert!(
+            matches!(stopped, Outcome::Ok(Reply::Frames(_))),
+            "{stopped:?}"
+        );
+        let after_stop = trace_enabled();
+
+        // An app that traces on its own keeps its trace across a recording.
+        set_trace_enabled(true);
+        start(&mut h, &pilot).await;
+        let stopped = pilot.handle(Request::FramesStop, &mut h.cx).await;
+        assert!(
+            matches!(stopped, Outcome::Ok(Reply::Frames(_))),
+            "{stopped:?}"
+        );
+        let app_owned = trace_enabled();
+        set_trace_enabled(false);
+
+        // Closing the window mid-recording ends the trace the recording began.
+        start(&mut h, &pilot).await;
+        let close = Request::CloseWindow {
+            timeout_ms: 1000,
+            settle_ms: 2000,
+        };
+        let closed = pilot.handle(close, &mut h.cx).await;
+        assert!(
+            matches!(closed, Outcome::Ok(Reply::CloseWindow { closed: true, .. })),
+            "{closed:?}"
+        );
+        pilot.finish_window_close(&mut h.cx);
+        (before, during, after_stop, app_owned, trace_enabled())
+    });
+    assert_eq!(states, (false, true, false, true, false));
+}
