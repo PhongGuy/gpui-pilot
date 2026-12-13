@@ -877,6 +877,12 @@ async fn frames_record_a_notch_scroll_and_report_the_build() {
         report["render"]["count"], report["frames"],
         "the server passes the render spread through: {report}"
     );
+    for phase in ["request_layout", "prepaint", "paint"] {
+        assert!(
+            report["phases"][phase]["median_ms"].is_number(),
+            "the server passes the phases through: {report}"
+        );
+    }
     assert!(
         common::text(&result).starts_with("frames: "),
         "{}",

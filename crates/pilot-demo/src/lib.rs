@@ -262,6 +262,9 @@ pub struct DemoView {
     focus_ctx_pending: bool,
     /// On `--render-delay-ms <n>`, each render sleeps this long first, a slow app's frame.
     pub render_delay: Option<Duration>,
+    /// On `--slow-phase <render|prepaint|paint:MS>`, each draw sleeps this long in that phase:
+    /// at the top of render, or in a canvas the `--list` view adds for prepaint and paint.
+    pub slow_phase: Option<(SlowPhase, Duration)>,
     /// On `--late-paint-ms <n>`, a `repaint` click shows a pending label at once and counts
     /// `repaints` only `n` ms later, an app whose content lands frames after its input.
     pub late_paint: Option<Duration>,
@@ -303,6 +306,26 @@ pub enum OpenB {
     Deferred,
     /// Straight from the click handler.
     Direct,
+}
+
+/// Which GPUI draw phase `--slow-phase` sleeps in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlowPhase {
+    Render,
+    Prepaint,
+    Paint,
+}
+
+/// Reads `--slow-phase`'s `render|prepaint|paint:MS`; `None` on anything else.
+pub fn parse_slow_phase(value: &str) -> Option<(SlowPhase, Duration)> {
+    let (phase, ms) = value.split_once(':')?;
+    let phase = match phase {
+        "render" => SlowPhase::Render,
+        "prepaint" => SlowPhase::Prepaint,
+        "paint" => SlowPhase::Paint,
+        _ => return None,
+    };
+    Some((phase, Duration::from_millis(ms.parse().ok()?)))
 }
 
 /// The drag payload: dropping it on the `dropzone` button counts one drop.
@@ -466,6 +489,7 @@ impl DemoView {
             ctx_focus: cx.focus_handle(),
             focus_ctx_pending: false,
             render_delay: None,
+            slow_phase: None,
             late_paint: None,
             repaints: 0,
             repainting: false,
@@ -517,8 +541,8 @@ impl DemoView {
     /// Applies the `--list`, `--popover`, `--board`, `--board-autopan`, `--board-autopan-now`,
     /// `--context-menu`, `--compose` and `--secret` flags and the `--dir <path>`, `--fetch <url>`,
     /// `--board-shapes <n>`, `--render-delay-ms <n>`, `--late-paint-ms <n>`, `--ticker-ms <n>`,
-    /// `--ticker-heavy <n>`, `--notes-bytes <n>` and `--cached-views <mode>` pairs from `args`;
-    /// unknown args are ignored.
+    /// `--ticker-heavy <n>`, `--notes-bytes <n>`, `--slow-phase <render|prepaint|paint:MS>` and
+    /// `--cached-views <mode>` pairs from `args`; unknown args are ignored.
     pub fn configure(&mut self, args: &[String]) {
         if args.iter().any(|arg| arg == "--list") {
             self.list = true;
@@ -580,6 +604,7 @@ impl DemoView {
                 "--render-delay-ms" => {
                     self.render_delay = pair[1].parse().ok().map(Duration::from_millis);
                 }
+                "--slow-phase" => self.slow_phase = parse_slow_phase(&pair[1]),
                 "--late-paint-ms" => {
                     self.late_paint = pair[1].parse().ok().map(Duration::from_millis);
                 }
@@ -1149,6 +1174,9 @@ impl Render for DemoView {
         if let Some(delay) = self.render_delay {
             std::thread::sleep(delay);
         }
+        if let Some((SlowPhase::Render, delay)) = self.slow_phase {
+            std::thread::sleep(delay);
+        }
         let viewport = window.viewport_size();
         self.viewport = (viewport.width.into(), viewport.height.into());
         if let Some(mode) = self.cached_views {
@@ -1174,6 +1202,23 @@ impl Render for DemoView {
                     .track_scroll(&self.list_scroll)
                     .size_full(),
                 )
+                // A 1 px canvas sleeps in the phase `--slow-phase` names, so that phase alone
+                // grows on every drawn frame.
+                .when_some(self.slow_phase, |this, (phase, delay)| {
+                    let sleep_in = move |wanted| {
+                        if phase == wanted {
+                            std::thread::sleep(delay);
+                        }
+                    };
+                    this.child(
+                        canvas(
+                            move |_, _, _| sleep_in(SlowPhase::Prepaint),
+                            move |_, (), _, _| sleep_in(SlowPhase::Paint),
+                        )
+                        .absolute()
+                        .size(px(1.)),
+                    )
+                })
                 .into_any_element();
         }
         if self.popover {
@@ -2182,5 +2227,29 @@ impl gpui_pilot_host::PilotApp for Demo {
             }
             Ok(handle.into())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{SlowPhase, parse_slow_phase};
+
+    #[test]
+    fn slow_phase_reads_a_phase_and_milliseconds() {
+        let ms = Duration::from_millis;
+        assert_eq!(
+            parse_slow_phase("render:25"),
+            Some((SlowPhase::Render, ms(25)))
+        );
+        assert_eq!(
+            parse_slow_phase("prepaint:5"),
+            Some((SlowPhase::Prepaint, ms(5)))
+        );
+        assert_eq!(parse_slow_phase("paint:0"), Some((SlowPhase::Paint, ms(0))));
+        for bad in ["layout:5", "paint", "paint:", "paint:x", ":5", ""] {
+            assert_eq!(parse_slow_phase(bad), None, "{bad}");
+        }
     }
 }

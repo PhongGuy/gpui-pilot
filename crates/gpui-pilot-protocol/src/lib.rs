@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod stats;
 
-pub use stats::{BuildInfo, FrameCost, FrameReport, Recorder, Spread};
+pub use stats::{BuildInfo, FrameCost, FramePhases, FrameReport, Phases, Recorder, Spread};
 
 /// The protocol revision both ends must agree on in `hello`.
 pub const PROTOCOL_VERSION: u32 = 16;
@@ -794,6 +794,9 @@ pub enum Reply {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+// One outcome is built and written per request, so its size costs nothing; boxing `Reply` would
+// change every match on it.
+#[allow(clippy::large_enum_variant)]
 pub enum Outcome {
     Ok(Reply),
     Err(PilotError),

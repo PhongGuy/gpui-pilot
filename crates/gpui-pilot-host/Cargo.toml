@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-gpui-kit.workspace = true
+gpui-kit = { workspace = true, features = ["profiler"] }
 async-task.workspace = true
 futures.workspace = true
 anyhow.workspace = true
