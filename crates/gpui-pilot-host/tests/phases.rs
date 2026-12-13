@@ -10,7 +10,9 @@ use std::time::Duration;
 use common::{Harness, first_frame, with_demo};
 use gpui_kit::{AppContext as _, QuitMode, set_trace_enabled, trace_enabled};
 use gpui_pilot_host::{Pilot, dispatch_keystrokes, parse_keys, settle};
+use gpui_pilot_protocol::FrameReport;
 use gpui_pilot_protocol::{FrameCost, Outcome, Reply, Request, Target, Wheel};
+use pilot_demo::SlowPhase;
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -194,4 +196,72 @@ fn stop_and_close_leave_trace_as_start_found_it() {
         (before, during, after_stop, app_owned, trace_enabled())
     });
     assert_eq!(states, (false, true, false, true, false));
+}
+
+const SLOW_MS: u64 = 25;
+
+/// Scrolls the list with the demo sleeping `SLOW_MS` in `phase` on every draw.
+fn slow_phase_report(phase: SlowPhase) -> FrameReport {
+    with_demo(640., 400., 1.0, move |mut h| async move {
+        show_list(&mut h).await;
+        h.demo.update(&mut h.cx, |demo, cx| {
+            demo.slow_phase = Some((phase, Duration::from_millis(SLOW_MS)));
+            cx.notify();
+        });
+        let window = h.pilot_window();
+        let slowed = settle(&h.platform, &window, &h.cx, Duration::from_secs(5)).await;
+        assert!(slowed.settled, "the slowed list settles");
+        let pilot = Pilot::new(h.platform.clone());
+        start(&mut h, &pilot).await;
+        let done = pilot.handle(notches(10), &mut h.cx).await;
+        assert!(matches!(done, Outcome::Ok(_)), "{done:?}");
+        match pilot.handle(Request::FramesStop, &mut h.cx).await {
+            Outcome::Ok(Reply::Frames(report)) => report,
+            other => panic!("expected a frames reply: {other:?}"),
+        }
+    })
+}
+
+/// The slowed phase's median reaches `SLOW_MS`, the other two stay under it, and no phase's
+/// median passes `work`'s.
+fn assert_slow_phase_shows(test: &str, phase: SlowPhase) {
+    if common::load::timing_skipped(test) {
+        return;
+    }
+    let _serial = serial();
+    let report = slow_phase_report(phase);
+    let load = common::load::report();
+    let phases = report.phases.as_ref().expect("phases");
+    let work = report.work.as_ref().expect("work");
+    let (named, others) = match phase {
+        SlowPhase::Render => (&phases.request_layout, [&phases.prepaint, &phases.paint]),
+        SlowPhase::Prepaint => (&phases.prepaint, [&phases.request_layout, &phases.paint]),
+        SlowPhase::Paint => (&phases.paint, [&phases.request_layout, &phases.prepaint]),
+    };
+    let slow = SLOW_MS as f64;
+    assert!(named.median_ms >= slow, "{phase:?}: {phases:?}; {load}");
+    for other in others {
+        assert!(other.median_ms < slow, "{phase:?}: {phases:?}; {load}");
+    }
+    for spread in [&phases.request_layout, &phases.prepaint, &phases.paint] {
+        assert!(
+            spread.median_ms <= work.median_ms,
+            "{phase:?}: {phases:?} against work {work:?}; {load}"
+        );
+    }
+}
+
+#[test]
+fn a_slow_render_shows_in_request_layout() {
+    assert_slow_phase_shows("a_slow_render_shows_in_request_layout", SlowPhase::Render);
+}
+
+#[test]
+fn a_slow_prepaint_shows_in_prepaint() {
+    assert_slow_phase_shows("a_slow_prepaint_shows_in_prepaint", SlowPhase::Prepaint);
+}
+
+#[test]
+fn a_slow_paint_shows_in_paint() {
+    assert_slow_phase_shows("a_slow_paint_shows_in_paint", SlowPhase::Paint);
 }
