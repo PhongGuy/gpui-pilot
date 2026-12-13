@@ -637,6 +637,10 @@ async fn session_frames_follow_the_output_under_fast_notches() {
         report.get("render").is_none(),
         "session frames measure no render: {report}"
     );
+    assert!(
+        report.get("phases").is_none(),
+        "session frames carry no draw phases: {report}"
+    );
     assert_eq!(report["warnings"], json!([]), "{report}");
     pilot.ok("close", json!({})).await;
 }
