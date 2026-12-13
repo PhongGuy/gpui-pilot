@@ -3,7 +3,9 @@
 use std::time::{Duration, Instant};
 
 use gpui_pilot_protocol::stats::MAX_STAMPS;
-use gpui_pilot_protocol::{BuildInfo, FrameCost, FrameReport, Recorder, Spread};
+use gpui_pilot_protocol::{
+    BuildInfo, FrameCost, FramePhases, FrameReport, Phases, Recorder, Spread,
+};
 use serde_json::json;
 
 fn us(t0: Instant, micros: u64) -> Instant {
@@ -166,6 +168,7 @@ fn the_report_keeps_nulls_and_omits_absent_work_and_build() {
         "{value}"
     );
     assert!(!object.contains_key("render"), "{value}");
+    assert!(!object.contains_key("phases"), "{value}");
     assert_eq!(value["warnings"], json!([]));
     assert_eq!(
         serde_json::from_value::<FrameReport>(value).unwrap(),
@@ -238,4 +241,91 @@ fn a_report_without_render_deserializes_and_none_writes_no_key() {
     assert_eq!(old.render, None);
     let written = serde_json::to_value(&old).unwrap();
     assert!(written.get("render").is_none(), "{written}");
+}
+
+fn of(s: &Spread) -> (u32, f64, f64, f64, f64) {
+    (s.count, s.median_ms, s.p95_ms, s.p99_ms, s.max_ms)
+}
+
+fn phases_ms(request_layout: u64, prepaint: u64, paint: u64) -> Phases {
+    Phases::new(
+        Duration::from_millis(request_layout),
+        Duration::from_millis(prepaint),
+        Duration::from_millis(paint),
+    )
+}
+
+fn phased(work_ms: u64, request_layout: u64, prepaint: u64, paint: u64) -> Option<FrameCost> {
+    cost(work_ms, Some(1)).map(|c| c.with_phases(Some(phases_ms(request_layout, prepaint, paint))))
+}
+
+#[test]
+fn phases_spread_over_the_frames_that_carry_them() {
+    let t0 = Instant::now();
+    let mut recorder = Recorder::new(t0, 60_000, 100);
+    recorder.frame(ms(t0, 0.0), phased(10, 2, 3, 4));
+    recorder.frame(ms(t0, 16.0), phased(12, 4, 1, 6));
+    // A present that re-showed an already drawn scene has work but no phases.
+    recorder.frame(ms(t0, 33.0), cost(3, Some(1)));
+    recorder.frame(ms(t0, 50.0), phased(11, 3, 2, 5));
+    let report = recorder.finish(ms(t0, 60.0), None);
+    assert_eq!((report.frames, spread(&report.work).0), (4, 4));
+    let FramePhases {
+        request_layout,
+        prepaint,
+        paint,
+        ..
+    } = report.phases.clone().expect("phases");
+    assert_eq!(of(&request_layout), (3, 3.0, 4.0, 4.0, 4.0));
+    assert_eq!(of(&prepaint), (3, 2.0, 3.0, 3.0, 3.0));
+    assert_eq!(of(&paint), (3, 5.0, 6.0, 6.0, 6.0));
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn phases_are_absent_when_no_frame_carried_them() {
+    let t0 = Instant::now();
+    let mut headless = Recorder::new(t0, 60_000, 100);
+    headless.frame(t0, cost(4, Some(1)));
+    assert_eq!(headless.finish(ms(t0, 20.0), None).phases, None);
+
+    let mut session = Recorder::new(t0, 60_000, 100);
+    session.frame(t0, None);
+    assert_eq!(session.finish(ms(t0, 20.0), None).phases, None);
+}
+
+#[test]
+fn a_report_without_phases_deserializes_and_none_writes_no_key() {
+    let mut recorder = Recorder::new(Instant::now(), 60_000, 100);
+    recorder.frame(Instant::now(), phased(9, 1, 2, 3));
+    let report = recorder.finish(Instant::now(), None);
+    let mut value = serde_json::to_value(&report).unwrap();
+    let one =
+        |ms: f64| json!({"count": 1, "median_ms": ms, "p95_ms": ms, "p99_ms": ms, "max_ms": ms});
+    assert_eq!(
+        value["phases"],
+        json!({"request_layout": one(1.0), "prepaint": one(2.0), "paint": one(3.0)})
+    );
+    assert_eq!(
+        serde_json::from_value::<FrameReport>(value.clone()).unwrap(),
+        report
+    );
+    value.as_object_mut().unwrap().remove("phases");
+    let old = serde_json::from_value::<FrameReport>(value).unwrap();
+    assert_eq!(old.phases, None);
+    let written = serde_json::to_value(&old).unwrap();
+    assert!(written.get("phases").is_none(), "{written}");
+}
+
+#[test]
+fn frame_costs_hands_back_each_stamps_cost_in_order() {
+    let t0 = Instant::now();
+    let mut recorder = Recorder::new(t0, 60_000, 100);
+    recorder.frame(t0, phased(10, 2, 3, 4));
+    recorder.frame(ms(t0, 16.0), None);
+    let costs = recorder.frame_costs();
+    assert_eq!(costs.len(), 2);
+    assert_eq!(costs[0].and_then(|c| c.phases), Some(phases_ms(2, 3, 4)));
+    assert_eq!(costs[0].map(|c| c.work), Some(Duration::from_millis(10)));
+    assert_eq!(costs[1], None);
 }

@@ -61,6 +61,10 @@ pub struct FrameReport {
     /// own completion is not in it. Absent when no recorded frame measured it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render: Option<Spread>,
+    /// GPUI's draw phases over the frames GPUI drew within their tick. Absent when no recorded
+    /// frame carried them (a session, an older host, or frames that only re-presented).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phases: Option<FramePhases>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<BuildInfo>,
     /// True: the host pinned GPUI's accessibility on for every recorded frame. Absent means not
@@ -70,6 +74,35 @@ pub struct FrameReport {
     pub warnings: Vec<String>,
 }
 
+/// The spread of each GPUI draw phase over the frames that measured them.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FramePhases {
+    pub request_layout: Spread,
+    pub prepaint: Spread,
+    pub paint: Spread,
+}
+
+/// GPUI's three draw phases for one frame.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Phases {
+    pub request_layout: Duration,
+    pub prepaint: Duration,
+    pub paint: Duration,
+}
+
+impl Phases {
+    /// One frame's request_layout, prepaint and paint time.
+    pub fn new(request_layout: Duration, prepaint: Duration, paint: Duration) -> Self {
+        Self {
+            request_layout,
+            prepaint,
+            paint,
+        }
+    }
+}
+
 /// What one headless frame cost: the work since its tick began, and the renderer's submit
 /// within it, `None` when the frame read its pixels back and so also waited on the GPU.
 #[non_exhaustive]
@@ -77,12 +110,24 @@ pub struct FrameReport {
 pub struct FrameCost {
     pub work: Duration,
     pub render: Option<Duration>,
+    /// GPUI's draw phases, when GPUI drew this frame within its tick.
+    pub phases: Option<Phases>,
 }
 
 impl FrameCost {
-    /// A frame's work and, when it did not read back, its render submit.
+    /// A frame's work and, when it did not read back, its render submit; no phases.
     pub fn new(work: Duration, render: Option<Duration>) -> Self {
-        Self { work, render }
+        Self {
+            work,
+            render,
+            phases: None,
+        }
+    }
+
+    /// The same cost carrying `phases`.
+    pub fn with_phases(mut self, phases: Option<Phases>) -> Self {
+        self.phases = phases;
+        self
     }
 }
 
@@ -148,6 +193,12 @@ impl Recorder {
         true
     }
 
+    /// Each stamped frame's cost, in stamp order; for host tests.
+    #[doc(hidden)]
+    pub fn frame_costs(&self) -> Vec<Option<FrameCost>> {
+        self.frames.iter().map(|(_, cost)| *cost).collect()
+    }
+
     /// Builds the report of everything collected up to `stopped`; the recorder stays usable.
     pub fn finish(&self, stopped: Instant, build: Option<BuildInfo>) -> FrameReport {
         let budget = 1e6 / f64::from(self.refresh_mhz);
@@ -207,6 +258,21 @@ impl Recorder {
         let costs = || self.frames.iter().filter_map(|(_, cost)| *cost);
         let renders: Vec<f64> = costs().filter_map(|c| c.render.map(millis)).collect();
         let read_back = costs().any(|c| c.render.is_none());
+        // Phases spread only over the frames that measured them, so a present-only frame does
+        // not count as a zero-cost draw.
+        let (mut layouts, mut prepaints, mut paints) = (Vec::new(), Vec::new(), Vec::new());
+        for p in costs().filter_map(|c| c.phases) {
+            layouts.push(millis(p.request_layout));
+            prepaints.push(millis(p.prepaint));
+            paints.push(millis(p.paint));
+        }
+        let phases = (|| {
+            Some(FramePhases {
+                request_layout: spread(&layouts)?,
+                prepaint: spread(&prepaints)?,
+                paint: spread(&paints)?,
+            })
+        })();
 
         let mut warnings = Vec::new();
         let unoptimised = build
@@ -243,6 +309,7 @@ impl Recorder {
             send_lag_max_ms: send_lag_max.map(round),
             work: spread(&works),
             render: spread(&renders),
+            phases,
             build,
             a11y: self.a11y,
             warnings,
