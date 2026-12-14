@@ -24,7 +24,7 @@ use gpui_kit::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, PathPromptOptions, Pixels,
     PromptLevel, QuitMode, Role, ScrollDelta, ScrollEvent, Subscription, Task, TestSupportExt as _,
     UniformListScrollHandle, Window, WindowAppearance, WindowDecorations, WindowHandle,
-    WindowOptions, accesskit, canvas, div, fill, point, px, rgb, size, uniform_list,
+    WindowOptions, accesskit, canvas, div, fill, point, px, rgb, rgba, size, uniform_list,
 };
 
 gpui_kit::actions!(pilot_demo, [Pick]);
@@ -265,6 +265,8 @@ pub struct DemoView {
     /// On `--slow-phase <render|prepaint|paint:MS>`, each draw sleeps this long in that phase:
     /// at the top of render, or in a canvas the `--list` view adds for prepaint and paint.
     pub slow_phase: Option<(SlowPhase, Duration)>,
+    /// On `--quads <opaque|translucent:N>`, the window shows only that many plain quads.
+    pub quads: Option<Quads>,
     /// On `--late-paint-ms <n>`, a `repaint` click shows a pending label at once and counts
     /// `repaints` only `n` ms later, an app whose content lands frames after its input.
     pub late_paint: Option<Duration>,
@@ -326,6 +328,37 @@ pub fn parse_slow_phase(value: &str) -> Option<(SlowPhase, Duration)> {
         _ => return None,
     };
     Some((phase, Duration::from_millis(ms.parse().ok()?)))
+}
+
+/// Whether `--quads`' quads are opaque or translucent (alpha below 1 takes the translucent pipeline).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuadFill {
+    Opaque,
+    Translucent,
+}
+
+/// `--quads`' load: `count` quads of `QUAD_W` by `QUAD_H` on an opaque window-filling background.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Quads {
+    pub fill: QuadFill,
+    pub count: usize,
+}
+
+pub const QUAD_W: f32 = 64.;
+pub const QUAD_H: f32 = 40.;
+
+/// Reads `--quads`' `opaque|translucent:N`; `None` on anything else.
+pub fn parse_quads(value: &str) -> Option<Quads> {
+    let (fill, count) = value.split_once(':')?;
+    let fill = match fill {
+        "opaque" => QuadFill::Opaque,
+        "translucent" => QuadFill::Translucent,
+        _ => return None,
+    };
+    Some(Quads {
+        fill,
+        count: count.parse().ok()?,
+    })
 }
 
 /// The drag payload: dropping it on the `dropzone` button counts one drop.
@@ -490,6 +523,7 @@ impl DemoView {
             focus_ctx_pending: false,
             render_delay: None,
             slow_phase: None,
+            quads: None,
             late_paint: None,
             repaints: 0,
             repainting: false,
@@ -541,7 +575,7 @@ impl DemoView {
     /// Applies the `--list`, `--popover`, `--board`, `--board-autopan`, `--board-autopan-now`,
     /// `--context-menu`, `--compose` and `--secret` flags and the `--dir <path>`, `--fetch <url>`,
     /// `--board-shapes <n>`, `--render-delay-ms <n>`, `--late-paint-ms <n>`, `--ticker-ms <n>`,
-    /// `--ticker-heavy <n>`, `--notes-bytes <n>`, `--slow-phase <render|prepaint|paint:MS>` and
+    /// `--ticker-heavy <n>`, `--notes-bytes <n>`, `--slow-phase <render|prepaint|paint:MS>`, `--quads <opaque|translucent:N>` and
     /// `--cached-views <mode>` pairs from `args`; unknown args are ignored.
     pub fn configure(&mut self, args: &[String]) {
         if args.iter().any(|arg| arg == "--list") {
@@ -605,6 +639,7 @@ impl DemoView {
                     self.render_delay = pair[1].parse().ok().map(Duration::from_millis);
                 }
                 "--slow-phase" => self.slow_phase = parse_slow_phase(&pair[1]),
+                "--quads" => self.quads = parse_quads(&pair[1]),
                 "--late-paint-ms" => {
                     self.late_paint = pair[1].parse().ok().map(Duration::from_millis);
                 }
@@ -1181,6 +1216,27 @@ impl Render for DemoView {
         self.viewport = (viewport.width.into(), viewport.height.into());
         if let Some(mode) = self.cached_views {
             return self.cached_fixture(mode, window, cx).into_any_element();
+        }
+        if let Some(Quads { fill, count }) = self.quads {
+            // Plain unclipped divs: each paints one quad over its own bounds, which a GPU
+            // fragment count can then be checked against.
+            let colour = match fill {
+                QuadFill::Opaque => rgb(0x3060c0),
+                QuadFill::Translucent => rgba(0x3060c080),
+            };
+            return div()
+                .size_full()
+                .bg(rgb(0x202020))
+                .children((0..count).map(|i| {
+                    div()
+                        .absolute()
+                        .left(px((i % 10) as f32 * QUAD_W))
+                        .top(px((i / 10 % 10) as f32 * QUAD_H))
+                        .w(px(QUAD_W))
+                        .h(px(QUAD_H))
+                        .bg(colour)
+                }))
+                .into_any_element();
         }
         if self.list {
             // The list's own scroll listener never stops propagation, so this wrapper sees
@@ -2234,7 +2290,7 @@ impl gpui_pilot_host::PilotApp for Demo {
 mod tests {
     use std::time::Duration;
 
-    use super::{SlowPhase, parse_slow_phase};
+    use super::{QuadFill, Quads, SlowPhase, parse_quads, parse_slow_phase};
 
     #[test]
     fn slow_phase_reads_a_phase_and_milliseconds() {
@@ -2250,6 +2306,27 @@ mod tests {
         assert_eq!(parse_slow_phase("paint:0"), Some((SlowPhase::Paint, ms(0))));
         for bad in ["layout:5", "paint", "paint:", "paint:x", ":5", ""] {
             assert_eq!(parse_slow_phase(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn quads_reads_a_fill_and_a_count() {
+        assert_eq!(
+            parse_quads("opaque:100"),
+            Some(Quads {
+                fill: QuadFill::Opaque,
+                count: 100
+            })
+        );
+        assert_eq!(
+            parse_quads("translucent:0"),
+            Some(Quads {
+                fill: QuadFill::Translucent,
+                count: 0
+            })
+        );
+        for bad in ["solid:4", "opaque", "opaque:", "opaque:-1", ":4", ""] {
+            assert_eq!(parse_quads(bad), None, "{bad}");
         }
     }
 }

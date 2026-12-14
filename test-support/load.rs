@@ -42,3 +42,19 @@ pub fn timing_skipped(test: &str) -> bool {
     }
     skip
 }
+
+/// Whether a `GPUI_PILOT_GPU_STATS_OPTIONAL` value relaxes the GPU stats tests: exactly `1`.
+pub fn skips_gpu_stats(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+/// True, after saying so on stderr, when `GPUI_PILOT_GPU_STATS_OPTIONAL=1`: CI's Mesa is
+/// untested, so its tests accept missing stats and check present counts only loosely.
+pub fn gpu_stats_optional(test: &str) -> bool {
+    let value = std::env::var("GPUI_PILOT_GPU_STATS_OPTIONAL").ok();
+    let optional = skips_gpu_stats(value.as_deref());
+    if optional {
+        eprintln!("{test}: GPU stats optional (GPUI_PILOT_GPU_STATS_OPTIONAL=1)");
+    }
+    optional
+}

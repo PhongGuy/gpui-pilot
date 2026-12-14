@@ -33,6 +33,8 @@ jobs:
     timeout-minutes: 60
     env:
       GPUI_PILOT_SKIP_TIMING: "1"
+      # CI's Mesa is untested for pipeline statistics, so the GPU stats tests accept their absence.
+      GPUI_PILOT_GPU_STATS_OPTIONAL: "1"
     steps:
       - name: Free disk space
         # The hosted runner leaves about 14 GB free; these preinstalled toolchains are unused.

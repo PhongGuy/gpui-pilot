@@ -428,6 +428,12 @@ impl PilotWindow {
         self.0.borrow().handle
     }
 
+    /// Test seam: drains the renderer's GPU stats directly, bypassing the pilot's bookkeeping.
+    #[doc(hidden)]
+    pub fn take_gpu_stats(&self) -> anyhow::Result<gpui_kit::GpuStats> {
+        self.0.borrow_mut().renderer.take_gpu_stats()
+    }
+
     /// The most recently presented frame, read back from the GPU first if nothing has read it
     /// yet; `None` before the first present. A failed readback is an error, also kept in
     /// `render_error`, because the previous frame is no longer the latest.

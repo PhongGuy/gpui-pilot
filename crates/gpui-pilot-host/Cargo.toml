@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 gpui-kit = { workspace = true, features = ["profiler"] }
+# Never named in code: its bench-support feature unifies onto the renderer that gpui-kit builds.
+gpui-pre-wgpu = { version = "0.3.16", features = ["bench-support"] }
 async-task.workspace = true
 futures.workspace = true
 anyhow.workspace = true
