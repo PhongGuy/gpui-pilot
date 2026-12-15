@@ -19,13 +19,13 @@ use gpui_pilot_protocol::{
 };
 use image::{ImageFormat, imageops};
 
-use crate::input::{changed_to, modifier_only, press_keystrokes};
+use crate::input::{changed_to, drag_press_over, modifier_only, press_keystrokes};
 use crate::{
     Actionable, Dialog, Frame, Layering, MAX_NOTCHES, NOTCH_MS_RANGE, Observed, PathPrompt,
     PilotPlatform, PilotWindow, PromptAnswered, Resolved, a11y_only, actionable, authored,
-    click_events, dispatch_events, dispatch_keystrokes, drag_move, drag_path, drag_press,
-    drag_release, focused_input_masked, hover_events, notch_events, observe, parse_keys, resolve,
-    scroll_events, settle, subtree, text_keystrokes, to_nodes,
+    click_events, dispatch_events, dispatch_keystrokes, drag_move, drag_path, drag_release,
+    focused_input_masked, hover_events, notch_events, observe, parse_keys, resolve, scroll_events,
+    settle, subtree, text_keystrokes, to_nodes,
 };
 
 /// How often `tree` re-reads the snapshots while it waits for its target.
@@ -379,7 +379,7 @@ impl Pilot {
                 let left_ms = remaining_ms(started, timeout_ms);
                 let start = self
                     .act(&window, cx, &from, left_ms, true, |window, cx, a| {
-                        dispatch_events(window, cx, drag_press(a.at, button, modifiers));
+                        dispatch_events(window, cx, drag_press_over(a.at, button, modifiers, base));
                     })
                     .await?;
                 // One move per update with a frame between, so GPUI paints the drag and its drop targets.
