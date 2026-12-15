@@ -919,11 +919,13 @@ impl Driver {
         let total = args.text.chars().count();
         let mut target = args.target.map(Into::into);
         let mut typed = 0;
+        let mut typed_bytes = 0;
         let mut masked = false;
         let mut settled = false;
         for piece in type_pieces(&args.text, args.timeout_ms, args.settle_ms) {
             let budget = Duration::from_millis(piece.timeout_ms.saturating_add(piece.settle_ms));
             let length = piece.text.chars().count();
+            let bytes = piece.text.len();
             let request = Request::Type {
                 text: piece.text,
                 target: target.take(),
@@ -938,6 +940,7 @@ impl Driver {
                     masked |= hidden;
                     settled = done;
                     typed += length;
+                    typed_bytes += bytes;
                 }
                 Ok(other) => {
                     return Err(ToolError::new(
@@ -945,7 +948,16 @@ impl Driver {
                         format!("unexpected reply {other:?}"),
                     ));
                 }
-                Err(error) => return Err(typed_progress(error, typed, total)),
+                Err(error) => {
+                    // The app may echo the answered pieces and any part of the failing one, and
+                    // the scrub matches whole texts, so every prefix it could hold stays secret.
+                    let failing = &args.text[typed_bytes..typed_bytes + bytes];
+                    let ends = failing.char_indices().map(|(at, _)| at).chain([bytes]);
+                    for end in ends {
+                        self.remember(&args.text[..typed_bytes + end]);
+                    }
+                    return Err(typed_progress(error, typed, total));
+                }
             }
         }
         Ok(Reply::Type { settled, masked })
@@ -2536,6 +2548,63 @@ mod tests {
             json!("<redacted 8 chars>"),
             "a later reply is scrubbed"
         );
+        driver.close(false).unwrap();
+    }
+
+    /// A fake host answering the first `type` piece and failing the second, as an input that
+    /// stopped taking keys partway through a long text would.
+    fn failing_second_type_host() -> impl FnOnce(std::os::unix::net::UnixStream) + Send + 'static {
+        use gpui_pilot_protocol::{BackendFrame, ClientFrame, read_line, write_line};
+        move |stream| {
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            let mut pieces = 0;
+            while let Ok(Some(frame)) = read_line::<ClientFrame>(&mut reader) {
+                let Request::Type { .. } = frame.request else {
+                    return;
+                };
+                pieces += 1;
+                let outcome = if pieces == 1 {
+                    Outcome::Ok(Reply::Type {
+                        settled: true,
+                        masked: false,
+                    })
+                } else {
+                    Outcome::Err(PilotError::new(ErrorCode::Internal, "the input went away"))
+                };
+                write_line(&mut writer, &BackendFrame::new(frame.id, outcome)).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_chunked_type_remembers_the_prefixes_it_sent() {
+        let (mut driver, _root) = fixture(None);
+        let project = driver.root.clone();
+        hold_in(
+            &mut driver,
+            "/usr/bin/sleep",
+            &["60"],
+            Mode::Headless,
+            project,
+            failing_second_type_host(),
+        );
+        let text: String = "abcdæøå".chars().cycle().take(100).collect();
+        let args = serde_json::from_value::<TypeArgs>(json!({"text": text})).unwrap();
+        let error = driver.type_text(args).unwrap_err();
+        assert_eq!(error.details["typed"], json!(40), "{error:?}");
+        // The app may echo what reached it: the answered piece and any part of the failing one.
+        for sent in [40, 55, 80] {
+            let prefix: String = text.chars().take(sent).collect();
+            let mut later = json!({"value": prefix});
+            crate::redact::scrub_value(&mut later, driver.secrets());
+            assert_eq!(
+                later["value"],
+                json!(format!("<redacted {sent} chars>")),
+                "{:?}",
+                driver.secrets()
+            );
+        }
         driver.close(false).unwrap();
     }
 }
