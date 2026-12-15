@@ -136,6 +136,30 @@ async fn launch_refuses_bad_settle_and_env_before_reading_the_config() {
     assert_eq!(home["code"], json!("InvalidArgument"));
 }
 
+#[tokio::test]
+async fn click_refuses_a_count_outside_one_to_three_before_the_backend() {
+    // With no app running, a request that reached the driver would answer NotRunning.
+    let pilot = Pilot::start(None).await;
+    for count in [0_u64, 4, 4_294_967_295] {
+        let error = pilot
+            .err("click", json!({"target": {"x": 1, "y": 2}, "count": count}))
+            .await;
+        assert_eq!(error["code"], json!("InvalidArgument"), "{count}");
+        assert_eq!(error["field"], json!("count"), "{count}");
+    }
+    for args in [
+        json!({"target": {"x": 1, "y": 2}}),
+        json!({"target": {"x": 1, "y": 2}, "count": 1}),
+        json!({"target": {"x": 1, "y": 2}, "count": 3}),
+    ] {
+        assert_eq!(
+            pilot.err("click", args.clone()).await["code"],
+            json!("NotRunning"),
+            "{args}"
+        );
+    }
+}
+
 #[test]
 fn an_unknown_command_exits_with_usage() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_gpui-pilot"))

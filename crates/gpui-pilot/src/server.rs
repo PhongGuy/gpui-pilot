@@ -207,14 +207,17 @@ impl PilotServer {
     }
 
     #[tool(
-        description = "Click an element or a point, optionally holding modifiers (`[\"ctrl\"]` or `[\"shift\"]` for multi-select; needs a host built from kit-0.7.1-p12 or later, an older host is refused with Unsupported), then wait for the app to settle."
+        description = "Click an element or a point, optionally holding modifiers (`[\"ctrl\"]` or `[\"shift\"]` for multi-select; needs a host built from kit-0.7.1-p12 or later, an older host is refused with Unsupported), then wait for the app to settle. `count` (default 1) is 1 to 3 for a single, double or triple click; any other is InvalidArgument."
     )]
     async fn click(
         &self,
         Parameters(args): Parameters<ClickArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let budget = budget(args.timeout_ms, args.settle_ms);
-        self.forward("click", args.request(), budget).await
+        match args.request() {
+            Ok(request) => self.forward("click", request, budget).await,
+            Err(error) => Ok(error.into_result()),
+        }
     }
 
     #[tool(

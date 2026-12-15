@@ -249,6 +249,8 @@ const NOTCH_MS: u64 = 16;
 /// The default and largest interval `frames` treats as busy rather than idle.
 const IDLE_MS: u64 = 100;
 const MAX_IDLE_MS: u64 = 10_000;
+/// The click counts `click` accepts: single, double and triple.
+const CLICK_COUNTS: std::ops::RangeInclusive<u32> = 1..=3;
 
 /// Arguments of `launch`.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -374,7 +376,7 @@ pub(crate) struct ClickArgs {
     /// Which mouse button to press.
     #[serde(default)]
     pub button: Button,
-    /// Number of clicks, for double or triple clicks.
+    /// Number of clicks, 1 to 3, for double or triple clicks.
     #[serde(default = "one")]
     pub count: u32,
     /// Modifier keys held during the click: `ctrl`, `alt`, `shift`, `super` (or `cmd`).
@@ -683,15 +685,28 @@ impl TreeArgs {
 }
 
 impl ClickArgs {
-    pub fn request(self) -> Request {
-        Request::Click {
+    /// The click request; a `count` outside 1 to 3 is `InvalidArgument` naming the field.
+    pub fn request(self) -> Result<Request, ToolError> {
+        if !CLICK_COUNTS.contains(&self.count) {
+            return Err(ToolError::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "`count` is between {} and {}, not {}",
+                    CLICK_COUNTS.start(),
+                    CLICK_COUNTS.end(),
+                    self.count
+                ),
+            )
+            .with("field", "count"));
+        }
+        Ok(Request::Click {
             target: self.target.into(),
             button: self.button.into(),
             count: self.count,
             modifiers: self.modifiers.into_iter().map(Modifier::from).collect(),
             timeout_ms: self.timeout_ms,
             settle_ms: self.settle_ms,
-        }
+        })
     }
 }
 
@@ -1060,7 +1075,7 @@ mod tests {
     fn defaults_fill_every_optional_parameter() {
         let click: ClickArgs = args(json!({"target": {"id": ["count"]}})).unwrap();
         assert_eq!(
-            click.request(),
+            click.request().unwrap(),
             Request::Click {
                 target: Target::Id {
                     id: vec![Segment::Str("count".into())]
@@ -1111,7 +1126,7 @@ mod tests {
     fn click_and_drag_modifiers_parse_like_scrolls_and_default_to_none() {
         let click: ClickArgs =
             args(json!({"target": {"x": 5, "y": 6}, "modifiers": ["shift", "cmd"]})).unwrap();
-        let Request::Click { modifiers, .. } = click.request() else {
+        let Request::Click { modifiers, .. } = click.request().unwrap() else {
             panic!("not a click")
         };
         assert_eq!(modifiers, [Modifier::Shift, Modifier::Super]);
@@ -1133,7 +1148,7 @@ mod tests {
             .is_err()
         );
         let plain: ClickArgs = args(json!({"target": {"x": 5, "y": 6}})).unwrap();
-        let Request::Click { modifiers, .. } = plain.request() else {
+        let Request::Click { modifiers, .. } = plain.request().unwrap() else {
             panic!("not a click")
         };
         assert!(modifiers.is_empty());
@@ -1360,7 +1375,7 @@ mod tests {
         }
         let suffix: ClickArgs = args(json!({"target": {"id_suffix": "json.yml"}})).unwrap();
         assert!(
-            matches!(suffix.request(), Request::Click { target: Target::IdSuffix { ref id_suffix }, .. } if id_suffix == "json.yml")
+            matches!(suffix.request().unwrap(), Request::Click { target: Target::IdSuffix { ref id_suffix }, .. } if id_suffix == "json.yml")
         );
     }
 
@@ -1527,6 +1542,26 @@ mod tests {
                 settle_ms: 2000
             }
         );
+    }
+
+    #[test]
+    fn click_counts_stay_within_one_to_three() {
+        let click = |count: u64| {
+            args::<ClickArgs>(json!({"target": {"x": 1, "y": 2}, "count": count}))
+                .unwrap()
+                .request()
+        };
+        for good in [1, 2, 3] {
+            let Request::Click { count, .. } = click(good).unwrap() else {
+                panic!("a click request");
+            };
+            assert_eq!(u64::from(count), good);
+        }
+        for bad in [0, 4, u64::from(u32::MAX)] {
+            let error = click(bad).unwrap_err();
+            assert_eq!(error.code(), ErrorCode::InvalidArgument, "{bad}");
+            assert_eq!(error.details["field"], json!("count"), "{bad}");
+        }
     }
 
     #[test]
