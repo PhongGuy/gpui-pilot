@@ -1,9 +1,6 @@
 //! Which GPU stats belong to which recorded frame: a window's ledger of lazy renders, when to
 //! drain the renderer's query results, and how drained entries pair with recorder stamps.
 
-// Removed once the window drives the ledger.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use anyhow::{Result, anyhow};
 use gpui_kit::{GpuStats, GpuStatsUnsupported};
 use gpui_pilot_protocol::{GpuCost, GpuWarning};
