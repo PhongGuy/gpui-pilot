@@ -19,6 +19,66 @@ pub struct Spread {
     pub max_ms: f64,
 }
 
+/// Nearest-rank percentiles of a set of counts.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CountSpread {
+    pub count: u32,
+    pub median: u64,
+    pub p95: u64,
+    pub p99: u64,
+    pub max: u64,
+}
+
+/// The GPU's cost over the frames that measured it.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FrameGpu {
+    /// GPU time of the main pass; absent when the adapter lacks timestamp queries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<Spread>,
+    /// Fragment shader invocations per frame.
+    pub fragments: CountSpread,
+}
+
+/// Why a recording carries no `gpu`.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuWarning {
+    Unsupported,
+    Misaligned,
+    Failed,
+    Off,
+}
+
+impl GpuWarning {
+    /// The warning's name in a report: `gpu_stats_unsupported`, `gpu_stats_misaligned`,
+    /// `gpu_stats_failed` or `gpu_stats_off`.
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Unsupported => "gpu_stats_unsupported",
+            Self::Misaligned => "gpu_stats_misaligned",
+            Self::Failed => "gpu_stats_failed",
+            Self::Off => "gpu_stats_off",
+        }
+    }
+}
+
+/// One lazily rendered frame's GPU cost.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GpuCost {
+    pub time: Option<Duration>,
+    pub fragments: u64,
+}
+
+impl GpuCost {
+    /// A frame's GPU time (when the adapter measured it) and fragment count.
+    pub fn new(time: Option<Duration>, fragments: u64) -> Self {
+        Self { time, fragments }
+    }
+}
+
 /// How the recorded host was compiled.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -65,6 +125,10 @@ pub struct FrameReport {
     /// frame carried them (a session, an older host, or frames that only re-presented).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phases: Option<FramePhases>,
+    /// GPU time and fragments over the lazily rendered frames. Absent when none was measured;
+    /// `warnings` says why when a frame rendered lazily.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<FrameGpu>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<BuildInfo>,
     /// True: the host pinned GPUI's accessibility on for every recorded frame. Absent means not
@@ -112,6 +176,8 @@ pub struct FrameCost {
     pub render: Option<Duration>,
     /// GPUI's draw phases, when GPUI drew this frame within its tick.
     pub phases: Option<Phases>,
+    /// The GPU's cost, attached after the frame was stamped.
+    pub gpu: Option<GpuCost>,
 }
 
 impl FrameCost {
@@ -121,6 +187,7 @@ impl FrameCost {
             work,
             render,
             phases: None,
+            gpu: None,
         }
     }
 
@@ -142,6 +209,7 @@ pub struct Recorder {
     notches: Vec<(Instant, Instant)>,
     ended: bool,
     truncated: bool,
+    gpu_warning: Option<GpuWarning>,
 }
 
 impl Recorder {
@@ -156,6 +224,7 @@ impl Recorder {
             notches: Vec::new(),
             ended: false,
             truncated: false,
+            gpu_warning: None,
         }
     }
 
@@ -170,6 +239,23 @@ impl Recorder {
         if self.accepts(self.frames.len()) {
             self.frames.push((at, cost));
         }
+    }
+
+    /// How many frames are stamped; a frame's stamp index is this value just before `frame`.
+    pub fn stamped(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Attaches `gpu` to stamp `stamp`; a no-op on a missing stamp or one with no cost.
+    pub fn set_gpu(&mut self, stamp: usize, gpu: GpuCost) {
+        if let Some((_, Some(cost))) = self.frames.get_mut(stamp) {
+            cost.gpu = Some(gpu);
+        }
+    }
+
+    /// Records why GPU stats are missing; the first warning wins.
+    pub fn warn_gpu(&mut self, warning: GpuWarning) {
+        self.gpu_warning.get_or_insert(warning);
     }
 
     /// Stamps a wheel notch due at `scheduled` and sent at `sent`; dropped like `frame` when full.
@@ -274,6 +360,26 @@ impl Recorder {
             })
         })();
 
+        // Fragments spread over every frame that has a GPU cost; time only over those whose
+        // adapter measured it.
+        let gpus: Vec<GpuCost> = costs().filter_map(|c| c.gpu).collect();
+        let gpu = (|| {
+            let mut fragments: Vec<u64> = gpus.iter().map(|g| g.fragments).collect();
+            fragments.sort_unstable();
+            let at = |p| percentile(&fragments, p);
+            let times: Vec<f64> = gpus.iter().filter_map(|g| g.time.map(millis)).collect();
+            Some(FrameGpu {
+                time: spread(&times),
+                fragments: CountSpread {
+                    count: fragments.len() as u32,
+                    median: at(50)?,
+                    p95: at(95)?,
+                    p99: at(99)?,
+                    max: *fragments.last()?,
+                },
+            })
+        })();
+
         let mut warnings = Vec::new();
         let unoptimised = build
             .as_ref()
@@ -290,6 +396,9 @@ impl Recorder {
         }
         if read_back {
             warnings.push("readback_in_work".to_owned());
+        }
+        if let Some(warning) = self.gpu_warning {
+            warnings.push(warning.token().to_owned());
         }
 
         FrameReport {
@@ -310,6 +419,7 @@ impl Recorder {
             work: spread(&works),
             render: spread(&renders),
             phases,
+            gpu,
             build,
             a11y: self.a11y,
             warnings,
@@ -332,7 +442,7 @@ fn sorted(values: &[f64]) -> Vec<f64> {
 }
 
 /// Nearest-rank percentile of already sorted values: `sorted[ceil(p * n / 100) - 1]`.
-fn percentile(sorted: &[f64], p: usize) -> Option<f64> {
+fn percentile<T: Copy>(sorted: &[T], p: usize) -> Option<T> {
     let rank = (p * sorted.len()).div_ceil(100).max(1);
     sorted.get(rank - 1).copied()
 }

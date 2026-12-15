@@ -8,6 +8,12 @@ publish.workspace = true
 
 [dependencies]
 gpui-kit = { workspace = true, features = ["profiler"] }
+# Never named in code: bench-support brings GpuStats and take_gpu_stats, whose trait default
+# answers GpuStatsUnsupported, so host code needs no cfg.
+# It compiles criterion into every host build, even without gpu-stats; fine for a debug-only host.
+gpui-pre = { version = "0.3.16", features = ["bench-support"] }
+# Never named in code: with `gpu-stats`, its bench-support makes the renderer record GPU queries.
+gpui-pre-wgpu = { version = "0.3.16", optional = true }
 async-task.workspace = true
 futures.workspace = true
 anyhow.workspace = true
@@ -21,3 +27,13 @@ gpui-pilot-protocol = { path = "../gpui-pilot-protocol" }
 pilot-demo = { path = "../pilot-demo" }
 tempfile.workspace = true
 toml.workspace = true
+
+[features]
+# GPU time and fragment counts in `frames`. Opt-in: query recording from several threads of one
+# process on one device faults NVIDIA's driver, so tests that need it run with --test-threads=1.
+gpu-stats = ["dep:gpui-pre-wgpu", "gpui-pre-wgpu/bench-support"]
+
+# Records GPU queries: needs the feature, and must run with --test-threads=1.
+[[test]]
+name = "gpu_stats"
+required-features = ["gpu-stats"]

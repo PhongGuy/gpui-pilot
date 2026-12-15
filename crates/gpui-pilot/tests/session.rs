@@ -641,6 +641,10 @@ async fn session_frames_follow_the_output_under_fast_notches() {
         report.get("phases").is_none(),
         "session frames carry no draw phases: {report}"
     );
+    assert!(
+        report.get("gpu").is_none(),
+        "session frames carry no GPU stats: {report}"
+    );
     assert_eq!(report["warnings"], json!([]), "{report}");
     pilot.ok("close", json!({})).await;
 }

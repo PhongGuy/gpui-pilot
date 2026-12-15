@@ -32,3 +32,11 @@ fn only_a_skip_timing_value_of_one_skips() {
         assert!(!load::skips_timing(value), "{value:?}");
     }
 }
+
+#[test]
+fn only_exactly_one_relaxes_the_gpu_stats_tests() {
+    assert!(load::skips_gpu_stats(Some("1")));
+    for value in [None, Some("0"), Some("true"), Some(""), Some(" 1")] {
+        assert!(!load::skips_gpu_stats(value), "{value:?}");
+    }
+}

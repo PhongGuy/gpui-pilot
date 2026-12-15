@@ -9,6 +9,7 @@ compile_error!("gpui-pilot-host is debug-only: it enables gpui-kit/test-support"
 
 mod dispatch;
 mod executor;
+mod gpu_stats;
 mod input;
 mod layers;
 mod phases;

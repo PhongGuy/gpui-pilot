@@ -26,7 +26,10 @@ use raw_window_handle::{
 };
 use rustc_hash::FxHasher;
 
-use crate::phases::PhaseTrace;
+use crate::{
+    gpu_stats::{GpuLedger, GpuOutcome},
+    phases::PhaseTrace,
+};
 
 /// One presented frame: its pixels at device resolution, its position in the window's
 /// present order, and how long its present took to render (and read back, when it was read
@@ -103,6 +106,8 @@ struct State {
     recorder: Option<Recorder>,
     /// GPUI's trace, on for as long as `recorder` runs.
     trace: Option<PhaseTrace>,
+    /// Which lazy renders the renderer's GPU stats belong to.
+    gpu: GpuLedger,
     activated: bool,
     /// The first tick's activation has run; later ticks leave `activated` to `set_active`.
     first_tick_done: bool,
@@ -171,6 +176,7 @@ impl PilotWindow {
             tick_started: None,
             recorder: None,
             trace: None,
+            gpu: GpuLedger::new(cfg!(feature = "gpu-stats")),
             activated: false,
             first_tick_done: false,
             title: String::new(),
@@ -428,6 +434,24 @@ impl PilotWindow {
         self.0.borrow().handle
     }
 
+    /// Test seam: drains the renderer's GPU stats directly, bypassing the pilot's bookkeeping.
+    #[doc(hidden)]
+    pub fn take_gpu_stats(&self) -> anyhow::Result<gpui_kit::GpuStats> {
+        self.0.borrow_mut().renderer.take_gpu_stats()
+    }
+
+    /// Whether a failed render or an implausible count stopped this window measuring GPU stats.
+    #[cfg(test)]
+    pub(crate) fn gpu_poisoned(&self) -> bool {
+        self.0.borrow().gpu.poisoned()
+    }
+
+    /// Test seam: measures as a host built with or without `gpu-stats` would.
+    #[cfg(test)]
+    pub(crate) fn set_gpu_measuring(&self, measuring: bool) {
+        self.0.borrow_mut().gpu = GpuLedger::new(measuring);
+    }
+
     /// The most recently presented frame, read back from the GPU first if nothing has read it
     /// yet; `None` before the first present. A failed readback is an error, also kept in
     /// `render_error`, because the previous frame is no longer the latest.
@@ -442,6 +466,8 @@ impl PilotWindow {
             {
                 Ok(image) => {
                     state.readbacks += 1;
+                    let State { renderer, gpu, .. } = &mut *state;
+                    gpu.read_back(|| renderer.take_gpu_stats());
                     state.last_frame = Some(Frame {
                         image: Arc::new(image),
                         hash: Arc::default(),
@@ -477,6 +503,8 @@ impl PilotWindow {
         }
         state.recorder = Some(recorder);
         state.trace = Some(PhaseTrace::start());
+        let State { renderer, gpu, .. } = &mut *state;
+        gpu.start(|| renderer.take_gpu_stats());
         true
     }
 
@@ -485,12 +513,25 @@ impl PilotWindow {
         self.0.borrow().recorder.is_some()
     }
 
-    /// Ends the running recording and hands it back.
+    /// Ends the running recording and hands it back, with its lazy frames' GPU costs.
     pub fn stop_recording(&self) -> Option<Recorder> {
-        let (recorder, trace) = {
+        let (mut recorder, trace) = {
             let mut state = self.0.borrow_mut();
             (state.recorder.take(), state.trace.take())
         };
+        if let Some(recorder) = recorder.as_mut() {
+            let mut state = self.0.borrow_mut();
+            let State { renderer, gpu, .. } = &mut *state;
+            match gpu.stop(|| renderer.take_gpu_stats()) {
+                GpuOutcome::Costs(costs) => {
+                    for (stamp, cost) in costs {
+                        recorder.set_gpu(stamp, cost);
+                    }
+                }
+                GpuOutcome::Warn(warning) => recorder.warn_gpu(warning),
+                GpuOutcome::Nothing => {}
+            }
+        }
         if let Some(trace) = trace {
             trace.end();
         }
@@ -791,16 +832,22 @@ impl PlatformWindow for PilotWindow {
         let mut state = self.0.borrow_mut();
         let size = state.bounds.size.to_device_pixels(state.scale);
         let watched = state.ticks.iter().any(|tx| !tx.is_closed());
+        // A poisoned window renders with readback only: a lazy render's query might never resolve.
+        let lazy = !watched && !state.gpu.poisoned();
         let started = Instant::now();
-        let rendered = if watched {
-            state.renderer.render_scene_to_image(scene, size).map(Some)
-        } else {
+        let rendered = if lazy {
             state.renderer.render_scene(scene, size).map(|()| None)
+        } else {
+            state.renderer.render_scene_to_image(scene, size).map(Some)
         };
         let image = match rendered {
             Ok(image) => image,
             Err(error) => {
-                state.render_error = Some(format!("{error:#}"));
+                let error = format!("{error:#}");
+                if lazy {
+                    state.gpu.render_failed(&error);
+                }
+                state.render_error = Some(error);
                 return;
             }
         };
@@ -819,8 +866,20 @@ impl PlatformWindow for PilotWindow {
             .trace
             .as_mut()
             .and_then(|trace| trace.phases_since(window_id, since));
+        let mut stamp = None;
         if let Some(recorder) = state.recorder.as_mut() {
+            let index = recorder.stamped();
             recorder.frame(now, Some(FrameCost::new(work, render).with_phases(phases)));
+            stamp = (recorder.stamped() > index).then_some(index);
+        }
+        // After the stamp, so a drain at truncation or every 64 frames never lands in `work`.
+        let State { renderer, gpu, .. } = &mut *state;
+        match image {
+            Some(_) => gpu.read_back(|| renderer.take_gpu_stats()),
+            None => {
+                let pixels = size.width.0 as u64 * size.height.0 as u64;
+                gpu.rendered(stamp, pixels, || renderer.take_gpu_stats());
+            }
         }
         match image {
             Some(image) => {
@@ -861,7 +920,10 @@ impl PlatformWindow for PilotWindow {
     fn render_to_image(&self, scene: &Scene) -> Result<RgbaImage> {
         let mut state = self.0.borrow_mut();
         let size = state.bounds.size.to_device_pixels(state.scale);
-        state.renderer.render_scene_to_image(scene, size)
+        let image = state.renderer.render_scene_to_image(scene, size)?;
+        let State { renderer, gpu, .. } = &mut *state;
+        gpu.read_back(|| renderer.take_gpu_stats());
+        Ok(image)
     }
 }
 
@@ -1192,7 +1254,13 @@ pub(crate) mod tests {
         assert_eq!(report.frames, 2);
         assert_eq!(report.work.expect("headless work").count, 2);
         assert_eq!(report.render.expect("an unwatched render").count, 2);
-        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        // `Solid` keeps the trait's default `take_gpu_stats`, which answers unsupported.
+        let unmeasured = if cfg!(feature = "gpu-stats") {
+            "gpu_stats_unsupported"
+        } else {
+            "gpu_stats_off"
+        };
+        assert_eq!(report.warnings, [unmeasured]);
         assert!(window.stop_recording().is_none());
     }
 
@@ -1308,5 +1376,190 @@ pub(crate) mod tests {
         assert!(window.is_recording());
         window.stop_recording();
         assert!(!window.is_recording());
+    }
+
+    /// GPU bookkeeping shared with `Measured`.
+    #[derive(Default)]
+    struct Gpu {
+        fragments: Cell<u64>,
+        queued: RefCell<Vec<u64>>,
+        renders: Cell<u32>,
+        takes: Cell<u32>,
+        fail_render: Cell<bool>,
+        extra: Cell<bool>,
+    }
+
+    /// A renderer that measures as gpui-pre-wgpu's does: each `render_scene` queues one entry
+    /// of the shared fragment count, a readback queues nothing, and `take_gpu_stats` hands the
+    /// queue back with 1 µs of GPU time per fragment.
+    struct Measured(Arc<dyn PlatformAtlas>, Rc<Gpu>);
+
+    impl PlatformHeadlessRenderer for Measured {
+        fn render_scene_to_image(
+            &mut self,
+            _: &Scene,
+            size: Size<DevicePixels>,
+        ) -> Result<RgbaImage> {
+            let (w, h) = (size.width.0 as u32, size.height.0 as u32);
+            Ok(RgbaImage::from_pixel(w, h, image::Rgba([0, 0, 0, 255])))
+        }
+        fn render_scene(&mut self, _: &Scene, _: Size<DevicePixels>) -> Result<()> {
+            if self.1.fail_render.get() {
+                return Err(anyhow!("device lost"));
+            }
+            self.1.renders.set(self.1.renders.get() + 1);
+            self.1.queued.borrow_mut().push(self.1.fragments.get());
+            Ok(())
+        }
+        fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+            self.0.clone()
+        }
+        fn take_gpu_stats(&mut self) -> Result<gpui_kit::GpuStats> {
+            self.1.takes.set(self.1.takes.get() + 1);
+            let mut fragments = std::mem::take(&mut *self.1.queued.borrow_mut());
+            if self.1.extra.get() {
+                fragments.push(1);
+            }
+            Ok(gpui_kit::GpuStats {
+                frame_times: fragments
+                    .iter()
+                    .map(|f| Duration::from_micros(*f))
+                    .collect(),
+                vertex_shader_invocations: vec![0; fragments.len()],
+                fragment_shader_invocations: fragments,
+            })
+        }
+    }
+
+    fn measured_window() -> (PilotWindow, Rc<Gpu>) {
+        let gpu = Rc::new(Gpu::default());
+        let handle = WindowHandle::<gpui_kit::ExternalPaths>::new(WindowId::from(1)).into();
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(4.), px(4.)));
+        let renderer = Box::new(Measured(Arc::new(NoAtlas), gpu.clone()));
+        let window = PilotWindow::new(handle, bounds, 1.0, None, renderer);
+        window.set_gpu_measuring(true);
+        (window, gpu)
+    }
+
+    fn start(window: &PilotWindow) {
+        use gpui_pilot_protocol::Recorder;
+        assert!(window.start_recording(Recorder::new(Instant::now(), 60_000, 100)));
+    }
+
+    fn report_of(window: &PilotWindow) -> gpui_pilot_protocol::FrameReport {
+        window
+            .stop_recording()
+            .expect("recording")
+            .finish(Instant::now(), None)
+    }
+
+    #[test]
+    fn a_recording_pairs_each_lazy_frame_with_its_gpu_cost() {
+        let (window, gpu) = measured_window();
+        start(&window);
+        gpu.fragments.set(100);
+        window.draw(&Scene::default());
+        gpu.fragments.set(300);
+        window.draw(&Scene::default());
+        // A frame read back as it is drawn is never measured.
+        let watcher = window.ticks();
+        window.draw(&Scene::default());
+        drop(watcher);
+        let report = report_of(&window);
+        let measured = report.gpu.clone().expect("gpu");
+        let f = &measured.fragments;
+        assert_eq!((f.count, f.median, f.max), (2, 100, 300));
+        assert_eq!(measured.time.expect("time").count, 2);
+        assert_eq!(report.warnings, ["readback_in_work"]);
+        assert_eq!(gpu.takes.get(), 2, "start and stop");
+    }
+
+    #[test]
+    fn a_failed_lazy_render_poisons_gpu_stats_and_renders_with_readback_after() {
+        let (window, gpu) = measured_window();
+        assert!(!window.gpu_poisoned());
+        gpu.fail_render.set(true);
+        window.draw(&Scene::default());
+        assert_eq!(window.render_error().as_deref(), Some("device lost"));
+        assert!(window.gpu_poisoned());
+        gpu.fail_render.set(false);
+        start(&window);
+        window.draw(&Scene::default());
+        window.draw(&Scene::default());
+        let report = report_of(&window);
+        assert_eq!(
+            (gpu.renders.get(), window.readbacks()),
+            (0, 2),
+            "no query is reserved after the failure"
+        );
+        assert_eq!(report.gpu, None);
+        assert_eq!(report.warnings, ["readback_in_work", "gpu_stats_failed"]);
+        assert_eq!(gpu.takes.get(), 0, "an orphaned query is never resolved");
+    }
+
+    #[test]
+    fn drains_every_64_lazy_frames_outside_a_recording_and_only_at_its_ends_inside() {
+        let (window, gpu) = measured_window();
+        for _ in 0..130 {
+            window.draw(&Scene::default());
+        }
+        assert_eq!(gpu.takes.get(), 2);
+        start(&window);
+        assert_eq!(gpu.takes.get(), 3);
+        for _ in 0..130 {
+            window.draw(&Scene::default());
+        }
+        assert_eq!(gpu.takes.get(), 3);
+        let report = report_of(&window);
+        assert_eq!(gpu.takes.get(), 4);
+        // 130, not 132: the two frames queued before start were drained and dropped.
+        assert_eq!(report.gpu.expect("gpu").fragments.count, 130);
+    }
+
+    #[test]
+    fn a_readback_outside_a_recording_drains() {
+        let (window, gpu) = measured_window();
+        for _ in 0..3 {
+            window.draw(&Scene::default());
+        }
+        assert!(window.last_frame().unwrap().is_some());
+        assert_eq!(gpu.takes.get(), 1);
+        assert!(gpu.queued.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_count_past_4096_layers_of_the_window_poisons_it() {
+        let (window, gpu) = measured_window();
+        start(&window);
+        // The window is 4 by 4 device pixels.
+        gpu.fragments.set(16 * 4096 + 1);
+        window.draw(&Scene::default());
+        let report = report_of(&window);
+        assert_eq!(report.gpu, None);
+        assert_eq!(report.warnings, ["gpu_stats_failed"]);
+        assert!(window.gpu_poisoned());
+    }
+
+    #[test]
+    fn a_host_without_gpu_stats_warns_off_and_never_drains() {
+        let (window, gpu) = measured_window();
+        window.set_gpu_measuring(false);
+        start(&window);
+        window.draw(&Scene::default());
+        let report = report_of(&window);
+        assert_eq!(report.gpu, None);
+        assert_eq!(report.warnings, ["gpu_stats_off"]);
+        assert_eq!(gpu.takes.get(), 0);
+    }
+
+    #[test]
+    fn a_misaligned_drain_drops_gpu_and_says_so() {
+        let (window, gpu) = measured_window();
+        start(&window);
+        gpu.extra.set(true);
+        window.draw(&Scene::default());
+        let report = report_of(&window);
+        assert_eq!(report.gpu, None);
+        assert_eq!(report.warnings, ["gpu_stats_misaligned"]);
     }
 }

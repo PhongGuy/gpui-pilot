@@ -15,3 +15,6 @@ gpui-pilot-host = { path = "../gpui-pilot-host" }
 [dev-dependencies]
 gpui-pilot-protocol = { path = "../gpui-pilot-protocol" }
 tempfile.workspace = true
+
+[features]
+gpu-stats = ["gpui-pilot-host/gpu-stats"]
