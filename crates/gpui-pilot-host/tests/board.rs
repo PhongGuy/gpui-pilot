@@ -725,3 +725,35 @@ fn a_continuation_to_a_missing_target_sends_nothing_and_keeps_the_hold() {
         "the failed continuation sent nothing: {line}"
     );
 }
+
+#[test]
+fn a_drags_two_ends_share_one_timeout() {
+    if common::load::timing_skipped("a_drags_two_ends_share_one_timeout") {
+        return;
+    }
+    // The panning shape never holds still, so resolving the drop end spends the whole timeout;
+    // a missing source must then fail at once instead of waiting a second timeout.
+    let (outcome, took) = with_demo(640., 400., 1.0, |mut h| async move {
+        h.demo.update(&mut h.cx, |demo, cx| {
+            demo.configure(&["--board-autopan-now".to_string()]);
+            cx.notify();
+        });
+        first_frame(&h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let started = std::time::Instant::now();
+        let outcome = pilot
+            .handle(held_drag(id("nope"), id("shape-2"), false), &mut h.cx)
+            .await;
+        (outcome, started.elapsed())
+    });
+    assert!(
+        matches!(&outcome, Outcome::Err(e)
+            if e.code == ErrorCode::ElementNotFound && e.message.contains("nope")),
+        "{outcome:?}"
+    );
+    assert!(
+        took < Duration::from_millis(1800),
+        "a 1000 ms drag took {took:?}; {}",
+        common::load::report()
+    );
+}

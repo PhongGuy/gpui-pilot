@@ -626,6 +626,13 @@ pub fn hover_wait_ms(settle_ms: u64, refresh_mhz: u32) -> u64 {
     settle_ms.min(TOOLTIP_DELAY_MS + frame_ms)
 }
 
+/// What is left of `timeout_ms` since `started`, for a request whose steps share one
+/// deadline; zero once it has passed, which a step reads as one last try.
+pub fn remaining_ms(started: std::time::Instant, timeout_ms: u64) -> u64 {
+    let spent = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    timeout_ms.saturating_sub(spent)
+}
+
 /// The smallest and largest side `resize` accepts, in logical pixels.
 pub const RESIZE_MIN: f32 = 64.0;
 pub const RESIZE_MAX: f32 = 8192.0;

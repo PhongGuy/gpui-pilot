@@ -812,6 +812,42 @@ async fn a_board_panning_from_startup_still_launches() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_session_drags_two_ends_share_one_timeout() {
+    if !session_tests(Network::None) {
+        return;
+    }
+    let demo = timing_windowed();
+    require_timing_bins(&[&demo]);
+    let config = format!("[session]\nbinary = \"{}\"\n", demo.display());
+    let pilot = Pilot::start(Some(&config)).await;
+    let mut launch = shapes_launch(&["--board-shapes", "4", "--board-autopan-now"]);
+    launch["settle_ms"] = json!(0);
+    pilot.ok("launch", launch).await;
+    // The panning shape never holds still, so resolving the drop end spends the whole
+    // timeout; a missing source must then fail at once instead of waiting a second timeout.
+    let started = Instant::now();
+    let failed = pilot
+        .err(
+            "drag",
+            json!({"from": {"id": ["nope"]}, "to": {"id": ["shape-1"]},
+                   "timeout_ms": 1500, "settle_ms": 0}),
+        )
+        .await;
+    let took = started.elapsed();
+    assert_eq!(failed["code"], json!("ElementNotFound"), "{failed}");
+    assert!(
+        failed["message"].as_str().unwrap().contains("nope"),
+        "{failed}"
+    );
+    assert!(
+        took < Duration::from_millis(2600),
+        "a 1500 ms drag took {took:?}; {}",
+        common::load::report()
+    );
+    pilot.ok("close", json!({})).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_covered_or_clipped_shape_is_clicked_where_only_it_is_drawn() {
     if !session_tests(Network::None) {
         return;
