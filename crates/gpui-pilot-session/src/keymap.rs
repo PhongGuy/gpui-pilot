@@ -105,7 +105,11 @@ impl Keymap {
 
     /// The chord that types `c`, or `UnsupportedCharacter` when no key level produces it.
     pub fn char(&self, c: char) -> Result<Chord, SessionError> {
-        let sym = xkb::Keysym::from_char(c);
+        // A line break presses Return: the keymap's Linefeed key types nothing in a GPUI input.
+        let sym = match c {
+            '\n' | '\r' => xkb::Keysym::Return,
+            c => xkb::Keysym::from_char(c),
+        };
         let km = &self.keymap;
         // Scan keys from the lowest code and levels from the lowest, taking the first level
         // reachable with modifiers we can press; a level needing Lock or NumLock is skipped.
@@ -181,13 +185,13 @@ impl Keymap {
 
     /// The chords that type `text`, checked in full before any is returned.
     pub fn text(&self, text: &str) -> Result<Vec<Chord>, SessionError> {
-        text.chars().map(|c| self.char(c)).collect()
+        typed_chars(text).map(|c| self.char(c)).collect()
     }
 
     /// `text` as alternating runs; consecutive characters of one kind share a run.
     pub fn runs(&self, text: &str) -> Vec<Run> {
         let mut runs = Vec::new();
-        for c in text.chars() {
+        for c in typed_chars(text) {
             // Extend the last run when it is of this character's kind, else open a new one.
             match (self.char(c), runs.last_mut()) {
                 (Ok(chord), Some(Run::Keys(chords))) => chords.push(chord),
@@ -306,6 +310,16 @@ impl Keymap {
     }
 }
 
+/// The characters of `text` as keys type them: a CRLF is one line break, so one Return.
+fn typed_chars(text: &str) -> impl Iterator<Item = char> + '_ {
+    let mut after_cr = false;
+    text.chars().filter(move |&c| {
+        let keep = !(after_cr && c == '\n');
+        after_cr = c == '\r';
+        keep
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,6 +391,24 @@ mod tests {
             ]
         );
         assert_eq!(k.runs("✓"), vec![Run::Paste("✓".into())]);
+    }
+
+    #[test]
+    fn line_breaks_press_return_and_a_tab_stays_the_tab_key() {
+        let k = keymap();
+        assert_eq!(k.char('\n').unwrap(), chord(28, &[]));
+        assert_eq!(k.char('\r').unwrap(), chord(28, &[]));
+        assert_eq!(k.char('\t').unwrap(), chord(15, &[]));
+        let (a, enter, b) = (chord(30, &[]), chord(28, &[]), chord(48, &[]));
+        assert_eq!(
+            k.text("a\r\nb").unwrap(),
+            vec![a.clone(), enter.clone(), b.clone()],
+            "a CRLF is one Return"
+        );
+        assert_eq!(
+            k.runs("a\r\n\n\rb"),
+            vec![Run::Keys(vec![a, enter.clone(), enter.clone(), enter, b])]
+        );
     }
 
     #[test]

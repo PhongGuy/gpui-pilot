@@ -391,6 +391,67 @@ async fn pick_file_stages_host_files_and_the_clipboard_reaches_the_app() {
     pilot.assert_bus_untouched();
 }
 
+fn notes_launch() -> Value {
+    shapes_launch(&["--notes-bytes", "0"])
+}
+
+/// The textarea's whole text, read back through a select-all copy.
+async fn copied_notes(pilot: &Pilot) -> Value {
+    pilot.ok("key", json!({"keys": "ctrl-a ctrl-c"})).await;
+    pilot.ok("clipboard", json!({})).await["text"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newline_in_session_text_breaks_the_line() {
+    if !session_tests(Network::None) {
+        return;
+    }
+    let pilot = Pilot::start(Some(&config())).await;
+    pilot.ok("launch", notes_launch()).await;
+    pilot
+        .ok("type", json!({"text": "a\nb", "target": {"id": ["notes"]}}))
+        .await;
+    assert_eq!(copied_notes(&pilot).await, json!("a\nb"));
+    pilot.ok("close", json!({})).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_session_type_answers_and_types_every_character() {
+    if !session_tests(Network::None) {
+        return;
+    }
+    // A debug demo handles each key far slower than EIS sends them and lags the reply badly;
+    // the optimised demo keeps up.
+    let demo = timing_windowed();
+    require_timing_bins(&[&demo]);
+    let config = format!("[session]\nbinary = \"{}\"\n", demo.display());
+    let pilot = Pilot::start(Some(&config)).await;
+    pilot.ok("launch", notes_launch()).await;
+    pilot
+        .ok("click", json!({"target": {"id": ["notes"]}}))
+        .await;
+    // Long enough that one unchunked request would outlast its reply deadline.
+    let text = "abcdefghij".repeat(160);
+    pilot
+        .ok(
+            "type",
+            json!({"text": text, "timeout_ms": 0, "settle_ms": 0}),
+        )
+        .await;
+    // The reply does not wait for the app to handle every key, so the copy may come early.
+    let mut copied = Value::Null;
+    for _ in 0..20 {
+        copied = copied_notes(&pilot).await;
+        if copied == json!(text) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(copied.as_str().map(str::len), Some(1600), "{copied}");
+    assert_eq!(copied, json!(text));
+    pilot.ok("close", json!({})).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn keep_data_restarts_the_session_on_the_same_home() {
     if !session_tests(Network::None) {
