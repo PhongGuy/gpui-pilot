@@ -12,7 +12,8 @@ const _: fn() -> bool = gpui_kit::trace_enabled;
 const _: fn() -> FrameTimingCollector = FrameTimingCollector::new;
 const _: fn(&mut FrameTimingCollector) -> Vec<FrameEvent> = FrameTimingCollector::collect_unseen;
 
-/// GPUI's trace for one recording: on at start, off at end only if start turned it on.
+/// GPUI's trace for one recording: on at start, off when dropped only if start turned it on,
+/// so a window the app removes mid-recording ends its trace too.
 pub(crate) struct PhaseTrace {
     collector: FrameTimingCollector,
     enabled_here: bool,
@@ -35,9 +36,11 @@ impl PhaseTrace {
     pub(crate) fn phases_since(&mut self, window: WindowId, since: Instant) -> Option<Phases> {
         drawn_phases(&self.collector.collect_unseen(), window, since)
     }
+}
 
+impl Drop for PhaseTrace {
     /// Turns GPUI's trace off, unless the app had it on before the recording.
-    pub(crate) fn end(self) {
+    fn drop(&mut self) {
         if self.enabled_here {
             gpui_kit::set_trace_enabled(false);
         }

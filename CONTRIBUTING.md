@@ -44,9 +44,10 @@ cargo build -p gpui-pilot -p pilot-demo --bins
 cargo fmt --all --check
 cargo clippy --all-targets --all-features -- -Dwarnings
 cargo test --workspace
+cargo test -p gpui-pilot-host --features gpu-stats --test gpu_stats -- --test-threads=1
 ```
 
-`make check` runs the last three. The server's tests launch `target/debug/pilot-demo` and the timing tests launch the `timing` builds, and neither builds them, so build both profiles first; a missing binary fails with the command to run.
+`make check` runs fmt, clippy and the workspace tests. The GPU stats tests need the `gpu-stats` feature, so `cargo test --workspace` skips them; run them on their own and one at a time, since recording GPU queries from several threads of one process can crash the driver. The server's tests launch `target/debug/pilot-demo` and the timing tests launch the `timing` builds, and neither builds them, so build both profiles first; a missing binary fails with the command to run.
 
 Tests never reach your desktop: `.cargo/config.toml` points both D-Bus addresses at a socket that does not exist, and nothing connects to your display.
 
@@ -74,7 +75,7 @@ CI is a backstop, not a substitute for running the checks yourself. The `gate` j
 - One issue, one branch, one PR. The PR body says `Closes #N` and carries the issue's label. PRs are merged with a merge commit, never squashed.
 - Comments explain intent and the one non-obvious constraint, not what the code says.
 - Public types in the library crates are `#[non_exhaustive]`, and `gpui-pilot-protocol` exposes no dependency type.
-- `gpui-pilot-host` pins `gpui-kit` and every `gpui-pre-*` crate it names with `=`.
+- `gpui-pilot-host` pins `gpui-kit` with `=`; the `gpui-pre-*` crates it names take caret requirements, moved along with each kit bump. No other dependency of the host or protocol crate may use `=`, since it would force that version on every app (`crates/gpui-pilot-host/tests/manifest.rs` fails on one).
 - Any change to the wire format bumps `PROTOCOL_VERSION`. The exception is an optional field that older hosts never receive, or an optional reply field the server accepts missing.
 
 ## Issues and pull requests

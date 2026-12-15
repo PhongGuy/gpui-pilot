@@ -290,7 +290,8 @@ fn find<'a>(observed: &'a [Observed], target: &Target) -> Result<Found<'a>, Pilo
                     .iter()
                     .filter(|o| own_id_ends_with(o, &wanted))
                     .count();
-                if ending > 0 {
+                // An empty last segment ends every id, and `id_suffix` refuses it.
+                if !wanted.is_empty() && ending > 0 {
                     let noun = if ending == 1 { "element" } else { "elements" };
                     message += &format!("; {{\"id_suffix\": {wanted:?}}} matches {ending} {noun}");
                 }
@@ -1170,6 +1171,11 @@ mod tests {
             "{}",
             error.message
         );
+        for empty in [Vec::new(), vec![Segment::Str(String::new())]] {
+            let error = resolve(&seen, &Target::Id { id: empty }).unwrap_err();
+            assert_eq!(error.code, ErrorCode::ElementNotFound);
+            assert!(!error.message.contains("id_suffix"), "{}", error.message);
+        }
     }
 
     #[test]

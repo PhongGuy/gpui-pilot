@@ -6,8 +6,8 @@ Usage: drive.py [--server PATH] [--out DIR]
 Reads one call per line from stdin, `<tool> [json args]`; blank lines and lines starting
 with `#` are skipped. The server is --server, else $GPUI_PILOT, else `gpui-pilot` on PATH,
 run as `<server> mcp` without DISPLAY or WAYLAND_DISPLAY. Exits 1 if any call failed.
-`type` text is echoed as `<redacted N chars>` when the call has `redact: true`, the server
-redacted it (a masked input) or the call failed.
+`type` and `compose` text is echoed as `<redacted N chars>` when the call has `redact: true`,
+the server redacted it (a masked input) or the call failed.
 """
 import argparse
 import base64
@@ -24,8 +24,8 @@ def redacted(text):
 
 
 def typed_echo(arguments, reply):
-    """`type`'s arguments as logged: the text redacted when the caller asked, when the server
-    redacted it (a masked input), or when the call failed and masking is unknown."""
+    """`type` or `compose` arguments as logged: the text redacted when the caller asked, when
+    the server redacted it (a masked input), or when the call failed and masking is unknown."""
     result = reply.get("result", {})
     structured = result.get("structuredContent") or {}
     failed = "error" in reply or bool(result.get("isError"))
@@ -88,13 +88,14 @@ def main():
         name, _, args = line.partition(" ")
         args = args.strip()
         arguments = json.loads(args or "{}")
-        # A `type` call is echoed once its reply says whether the text went into a masked
-        # input; until then it may be a secret.
-        if name != "type":
+        # A call that sends text is echoed once its reply says whether the text went into a
+        # masked input; until then it may be a secret.
+        sends_text = name in ("type", "compose")
+        if not sends_text:
             print(f"> {name} {args or '{}'}")
         reply = rpc("tools/call", {"name": name, "arguments": arguments})
-        if name == "type":
-            print(f"> type {json.dumps(typed_echo(arguments, reply))}")
+        if sends_text:
+            print(f"> {name} {json.dumps(typed_echo(arguments, reply))}")
         if "error" in reply:
             failed = True
             print(reply["error"].get("message", reply["error"]))

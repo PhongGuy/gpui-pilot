@@ -210,6 +210,16 @@ pub fn drag_press(
     button: MouseButton,
     modifiers: Modifiers,
 ) -> Vec<PlatformInput> {
+    drag_press_over(at, button, modifiers, Modifiers::default())
+}
+
+/// `drag_press` while `base` is already held: `modifiers` are pressed only when they differ.
+pub(crate) fn drag_press_over(
+    at: Point<Pixels>,
+    button: MouseButton,
+    modifiers: Modifiers,
+    base: Modifiers,
+) -> Vec<PlatformInput> {
     let mut events = vec![
         PlatformInput::MouseMove(MouseMoveEvent {
             position: at,
@@ -224,7 +234,7 @@ pub fn drag_press(
             ..Default::default()
         }),
     ];
-    if modifiers != Modifiers::default() {
+    if modifiers != base {
         events.insert(0, changed_to(modifiers));
     }
     events
@@ -328,8 +338,8 @@ pub(crate) fn press_keystrokes(
 #[cfg(test)]
 mod tests {
     use super::{
-        click_events, drag_move, drag_path, drag_press, drag_release, modifier_only, parse_keys,
-        scroll_events, text_keystrokes,
+        click_events, drag_move, drag_path, drag_press, drag_press_over, drag_release,
+        modifier_only, parse_keys, scroll_events, text_keystrokes,
     };
     use gpui_kit::{Modifiers, MouseButton, PlatformInput, ScrollDelta, point, px};
 
@@ -680,6 +690,15 @@ mod tests {
             panic!("{release:?}");
         };
         assert_eq!(back.modifiers, shift);
+        let press = drag_press_over(at, MouseButton::Left, both, shift);
+        let Some(PlatformInput::ModifiersChanged(pressed)) = press.first() else {
+            panic!("{press:?}");
+        };
+        assert_eq!(pressed.modifiers, both);
+        assert_eq!(
+            drag_press_over(at, MouseButton::Left, shift, shift).len(),
+            2
+        );
         assert_eq!(scroll_events(at, 0., 40., shift, shift).len(), 2);
         assert_eq!(drag_release(at, MouseButton::Left, shift, shift).len(), 1);
         let notches = super::notch_events(at, 0, 1, shift, shift);
