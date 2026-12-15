@@ -101,3 +101,51 @@ fn gpu_stats_is_an_opt_in_feature_the_demo_forwards() {
         ["gpui-pilot-host/gpu-stats"]
     );
 }
+
+/// The versions of `name` a lockfile resolves.
+fn locked_versions<'a>(lock: &'a toml::Table, name: &str) -> Vec<&'a str> {
+    lock["package"]
+        .as_array()
+        .expect("a package array")
+        .iter()
+        .filter(|p| p["name"].as_str() == Some(name))
+        .filter_map(|p| p["version"].as_str())
+        .collect()
+}
+
+// The host names gpui-pre and gpui-pre-wgpu with carets the kit pin does not move, so a kit bump
+// past them resolves a second copy and `gpu-stats` silently measures the one the kit never renders.
+#[test]
+fn the_lockfile_holds_one_copy_of_each_crate_the_host_names_beside_the_kit() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let lock = table(&root.join("Cargo.lock"));
+    for name in ["gpui-pre", "gpui-pre-wgpu"] {
+        let versions = locked_versions(&lock, name);
+        assert_eq!(
+            versions.len(),
+            1,
+            "{name} resolves to {versions:?}: move the host's {name} requirement with the gpui-kit pin"
+        );
+    }
+}
+
+#[test]
+fn locked_versions_sees_a_second_copy() {
+    let lock: toml::Table = r#"
+        [[package]]
+        name = "gpui-pre-wgpu"
+        version = "0.3.16"
+
+        [[package]]
+        name = "gpui-pre"
+        version = "0.3.16"
+
+        [[package]]
+        name = "gpui-pre-wgpu"
+        version = "0.4.0"
+    "#
+    .parse()
+    .expect("a lockfile");
+    assert_eq!(locked_versions(&lock, "gpui-pre-wgpu"), ["0.3.16", "0.4.0"]);
+    assert_eq!(locked_versions(&lock, "gpui-pre"), ["0.3.16"]);
+}
