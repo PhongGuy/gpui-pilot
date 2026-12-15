@@ -361,7 +361,7 @@ impl Session {
         };
         // Any failure here (no data control, or a refused display) means the session simply
         // has no clipboard; paste typing and `clipboard` then report it.
-        let clipboard = clipboard::get_text().is_ok();
+        let clipboard = clipboard::available();
         let session = Session {
             output,
             runtime,
