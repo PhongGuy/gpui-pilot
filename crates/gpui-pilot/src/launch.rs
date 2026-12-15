@@ -806,6 +806,7 @@ fn connect(
         },
         Err(BackendError::Timeout) => Err(hello(format!("no reply within {:?}", timeouts.hello))),
         Err(BackendError::Malformed(why)) => Err(hello(format!("malformed reply: {why}"))),
+        Err(BackendError::Stalled(why)) => Err(hello(why.into())),
     }
 }
 

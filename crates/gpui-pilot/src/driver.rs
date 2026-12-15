@@ -361,6 +361,10 @@ fn reply_of(outcome: Result<Outcome, BackendError>, limit: Duration) -> Result<R
             ErrorCode::Internal,
             format!("malformed reply from the app: {why}"),
         )),
+        Err(BackendError::Stalled(why)) => Err(ToolError::new(
+            ErrorCode::Timeout,
+            format!("{why}, so the connection to the app was closed; launch it again"),
+        )),
     }
 }
 
@@ -1262,6 +1266,18 @@ mod tests {
         assert_eq!(refresh_hz(Some(60), Some(240)), 60);
         assert_eq!(refresh_hz(None, Some(240)), 240);
         assert_eq!(refresh_hz(None, None), 144);
+    }
+
+    #[test]
+    fn a_stalled_backend_is_a_timeout_that_says_to_relaunch() {
+        let stalled = Err(BackendError::Stalled("the host stopped reading"));
+        let error = reply_of(stalled, Duration::from_secs(1)).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Timeout);
+        let message = &error.error.message;
+        assert!(
+            message.contains("the host stopped reading") && message.contains("launch it again"),
+            "{message}"
+        );
     }
 
     #[test]
