@@ -883,6 +883,28 @@ async fn frames_record_a_notch_scroll_and_report_the_build() {
             "the server passes the phases through: {report}"
         );
     }
+    match report.get("gpu") {
+        Some(gpu) => assert_eq!(
+            gpu["fragments"]["count"], report["render"]["count"],
+            "the server passes gpu through, one entry per lazy frame: {report}"
+        ),
+        // The gate's bins are built without `gpu-stats`, which says so; an adapter without
+        // statistics is allowed only where the relaxed gate is on.
+        None => {
+            let warned = |token: &str| {
+                report["warnings"]
+                    .as_array()
+                    .is_some_and(|w| w.contains(&json!(token)))
+            };
+            let optional = common::load::gpu_stats_optional(
+                "frames_record_a_notch_scroll_and_report_the_build",
+            );
+            assert!(
+                warned("gpu_stats_off") || (optional && warned("gpu_stats_unsupported")),
+                "no gpu and no reason for it: {report}"
+            );
+        }
+    }
     assert!(
         common::text(&result).starts_with("frames: "),
         "{}",
