@@ -286,7 +286,7 @@ impl Sandbox {
                 .find(|(k, _)| k == key)
                 .map(|(_, v)| v.clone())
         };
-        let mut env = vec![("PATH".into(), "/usr/bin".into())];
+        let mut env = vec![("PATH".into(), SANDBOX_PATH.into())];
         env.push((
             "LANG".into(),
             pick("LANG").unwrap_or_else(|| "C.UTF-8".into()),
@@ -504,9 +504,13 @@ fn private_file(path: &Path) -> std::io::Result<File> {
         .open(path)
 }
 
-/// Checks the host tools with the process PATH.
+/// The PATH the sandboxed command runs with: pasta, bwrap and the session tools are found
+/// on it, so preflight searches it too.
+pub const SANDBOX_PATH: &str = "/usr/bin";
+
+/// Checks the host tools on the PATH the sandbox uses.
 pub fn preflight(network: Network) -> Result<(), SessionError> {
-    preflight_in(&std::env::var_os("PATH").unwrap_or_default(), network)
+    preflight_in(OsStr::new(SANDBOX_PATH), network)
 }
 
 /// Checks that every host tool the session needs is present and that bwrap can create a
@@ -528,7 +532,7 @@ pub fn preflight_in(path: &OsStr, network: Network) -> Result<(), SessionError> 
         let Some(found) = found else {
             return Err(missing(
                 tool,
-                format!("not found on PATH {}", path.to_string_lossy()),
+                format!("not found on the sandbox's PATH {}", path.to_string_lossy()),
             ));
         };
         bwrap.get_or_insert(found);
