@@ -102,7 +102,7 @@ fn gpu_stats_is_an_opt_in_feature_the_demo_forwards() {
     );
 }
 
-/// The versions of `name` a lockfile resolves.
+// The versions of `name` a lockfile resolves.
 fn locked_versions<'a>(lock: &'a toml::Table, name: &str) -> Vec<&'a str> {
     lock["package"]
         .as_array()
@@ -113,13 +113,24 @@ fn locked_versions<'a>(lock: &'a toml::Table, name: &str) -> Vec<&'a str> {
         .collect()
 }
 
-// The host names gpui-pre and gpui-pre-wgpu with carets the kit pin does not move, so a kit bump
+// The host names gpui-pre crates with carets the kit pin does not move, so a kit bump
 // past them resolves a second copy and `gpu-stats` silently measures the one the kit never renders.
 #[test]
 fn the_lockfile_holds_one_copy_of_each_crate_the_host_names_beside_the_kit() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let lock = table(&root.join("Cargo.lock"));
-    for name in ["gpui-pre", "gpui-pre-wgpu"] {
+    let host = table(&root.join("crates/gpui-pilot-host/Cargo.toml"));
+    let names: Vec<&String> = host["dependencies"]
+        .as_table()
+        .expect("the host declares dependencies")
+        .keys()
+        .filter(|name| name.starts_with("gpui-pre"))
+        .collect();
+    assert!(
+        names.iter().any(|n| *n == "gpui-pre") && names.iter().any(|n| *n == "gpui-pre-wgpu"),
+        "the host names {names:?}"
+    );
+    for name in names {
         let versions = locked_versions(&lock, name);
         assert_eq!(
             versions.len(),
