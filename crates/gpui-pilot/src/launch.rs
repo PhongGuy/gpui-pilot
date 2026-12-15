@@ -1,9 +1,9 @@
 //! Launch preparation: the private launch directory, the host's environment and the build.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
@@ -33,8 +33,15 @@ const EXIT_LOG_LINES: usize = 8;
 const EXITED_EARLY: &str = "the host exited before connecting";
 /// The longest socket path `sun_path` holds, without its terminating NUL.
 pub(crate) const SOCKET_PATH_MAX: usize = 107;
-/// The most an `owner` file is read: a pid is ten digits, so a read that fills this is no pid.
-const OWNER_MAX: usize = 32;
+/// The folder in the pilot root holding one locked record per live `gp-` dir.
+const LOCKS: &str = "locks";
+/// Record names this process holds. The sweep never takes these, even where the filesystem
+/// would let this process lock its own record a second time.
+static HELD: Mutex<BTreeSet<OsString>> = Mutex::new(BTreeSet::new());
+
+fn held() -> std::sync::MutexGuard<'static, BTreeSet<OsString>> {
+    HELD.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// The launch directory's socket path would not fit in `sun_path`. `Display` names the path,
 /// its length and the limit, and suggests a shorter `TMPDIR`.
@@ -68,21 +75,79 @@ pub(crate) fn temp_root(tmpdir: Option<OsString>) -> PathBuf {
 /// `temp/gpui-pilot-<uid>`, created 0700 when missing; an error when it is a symlink, not a
 /// directory, or owned by another user.
 pub(crate) fn pilot_root(temp: &Path) -> std::io::Result<PathBuf> {
+    private_dir(temp.join(format!("gpui-pilot-{}", getuid().as_raw())))
+}
+
+/// `path`, created 0700 when missing; an error when it is not our own real directory.
+fn private_dir(path: PathBuf) -> std::io::Result<PathBuf> {
     let uid = getuid().as_raw();
-    let root = temp.join(format!("gpui-pilot-{uid}"));
-    match DirBuilder::new().mode(0o700).create(&root) {
+    match DirBuilder::new().mode(0o700).create(&path) {
         Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error),
         _ => {}
     }
     // Another user could have planted the name first, so trust only our own real directory.
-    let meta = std::fs::symlink_metadata(&root)?;
+    let meta = std::fs::symlink_metadata(&path)?;
     if !meta.file_type().is_dir() || meta.uid() != uid {
         return Err(std::io::Error::other(format!(
             "{} is not a directory owned by uid {uid}",
-            root.display()
+            path.display()
         )));
     }
-    Ok(root)
+    Ok(path)
+}
+
+/// A `gp-` dir this server owns, proven by an exclusive lock on its record `locks/<name>`.
+/// The record lies outside the dir, so the app cannot forge it, and the kernel drops the lock
+/// when this process dies. Drop removes the dir, then the record, then releases the lock.
+struct Owned {
+    path: PathBuf,
+    record: PathBuf,
+    _lock: File,
+}
+
+impl Owned {
+    /// A fresh `gp-XXXXXX` (0700) in `root` and its record in `locks`. The record is locked under
+    /// a `.new-` name and renamed into place, so no sweep ever sees it unlocked.
+    fn create(root: &Path, locks: &Path) -> std::io::Result<Owned> {
+        let dir = tempfile::Builder::new()
+            .prefix("gp-")
+            .rand_bytes(6)
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir_in(root)?;
+        let pending = tempfile::Builder::new()
+            .prefix(".new-")
+            .rand_bytes(6)
+            .permissions(Permissions::from_mode(0o600))
+            .tempfile_in(locks)?;
+        pending.as_file().try_lock().map_err(std::io::Error::from)?;
+        let record = locks.join(dir.path().file_name().ok_or(ErrorKind::InvalidInput)?);
+        // Named and registered under one guard, so no sweep in this process sees it in between.
+        let mut held = held();
+        let lock = pending.persist_noclobber(&record).map_err(|e| e.error)?;
+        held.insert(dir.path().file_name().unwrap_or_default().to_owned());
+        drop(held);
+        Ok(Owned {
+            path: dir.keep(),
+            record,
+            _lock: lock,
+        })
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // A dir that will not go keeps its record, now unlocked, so a later sweep retries it.
+        let removed = match std::fs::remove_dir_all(&self.path) {
+            Ok(()) => true,
+            Err(error) => error.kind() == ErrorKind::NotFound,
+        };
+        if removed {
+            let _ = std::fs::remove_file(&self.record);
+        }
+        if let Some(name) = self.path.file_name() {
+            held().remove(name);
+        }
+    }
 }
 
 /// Creates `path` afresh as an empty 0600 file, open for reading and writing. The app can plant
@@ -123,18 +188,17 @@ pub(crate) fn read_span(file: &File, offset: u64, len: u64) -> std::io::Result<V
 /// holding the session pick dirs. The sibling lies outside the launch dir's writable bind, so
 /// the app can never swap the dirs the server writes into.
 pub(crate) struct LaunchDir {
-    dir: tempfile::TempDir,
-    pick: tempfile::TempDir,
+    dir: Owned,
+    pick: Owned,
     /// The `host.log` this launch created; the name is the app's to replace, the handle is not.
     log: Mutex<Option<File>>,
 }
 
 impl LaunchDir {
     /// `pilot_root(temp)`, then `remove_stale` on it, then a fresh `gp-XXXXXX` (0700) in it
-    /// holding `owner` (a `private_file` with this process's pid) and `home`, `run`, `tmp`
-    /// (0700) and `data`, plus a sibling `gp-XXXXXX` with its own `owner` and the pick dirs
-    /// `in` and `out` (0700). Before the `gp-` directory is made, a socket path longer than
-    /// `SOCKET_PATH_MAX` fails with `ErrorKind::InvalidInput` wrapping `SocketPathTooLong`.
+    /// holding `home`, `run`, `tmp` (0700) and `data`, plus a sibling `gp-XXXXXX` with the pick
+    /// dirs `in` and `out` (0700), each owned through a locked record in `locks` (0700). Before
+    /// the `gp-` directory is made, a socket path longer than `SOCKET_PATH_MAX` fails with `ErrorKind::InvalidInput` wrapping `SocketPathTooLong`.
     pub fn create(temp: &Path) -> std::io::Result<LaunchDir> {
         let root = pilot_root(temp)?;
         remove_stale(&root);
@@ -146,23 +210,10 @@ impl LaunchDir {
                 SocketPathTooLong { path: socket },
             ));
         }
-        // Both dirs carry an owner file, so remove_stale clears either once this process is gone.
-        let owned = || -> std::io::Result<tempfile::TempDir> {
-            let dir = tempfile::Builder::new()
-                .prefix("gp-")
-                .rand_bytes(6)
-                .permissions(Permissions::from_mode(0o700))
-                .tempdir_in(&root)?;
-            write!(
-                private_file(&dir.path().join("owner"))?,
-                "{}",
-                std::process::id()
-            )?;
-            Ok(dir)
-        };
+        let locks = private_dir(root.join(LOCKS))?;
         let launch = LaunchDir {
-            dir: owned()?,
-            pick: owned()?,
+            dir: Owned::create(&root, &locks)?,
+            pick: Owned::create(&root, &locks)?,
             log: Mutex::new(None),
         };
         for sub in [
@@ -204,7 +255,7 @@ impl LaunchDir {
     }
 
     pub fn path(&self) -> &Path {
-        self.dir.path()
+        &self.dir.path
     }
 
     pub fn socket(&self) -> PathBuf {
@@ -246,58 +297,79 @@ impl LaunchDir {
 
     /// Staged pick inputs, bound read-only at the same path inside the sandbox.
     pub fn pick_in(&self) -> PathBuf {
-        self.pick.path().join("in")
+        self.pick.path.join("in")
     }
 
     /// Redirected save targets, bound writable at the same path inside the sandbox.
     pub fn pick_out(&self) -> PathBuf {
-        self.pick.path().join("out")
+        self.pick.path.join("out")
     }
 }
 
-/// The pid an `owner` file names, or `None` on any doubt. The app can write in its launch dir, so
-/// the open never blocks or follows a link, only a regular file is read, and only `OWNER_MAX` bytes.
-fn read_owner(path: &Path) -> Option<u32> {
+/// Runs `remove` holding the record at `path`, and unlinks the record once it succeeds. Only an
+/// unlocked regular file still named by `path`, under a name this process does not hold,
+/// counts; any doubt keeps everything. Returns whether `remove` ran and succeeded.
+fn with_released(path: &Path, remove: impl FnOnce() -> bool) -> bool {
+    let held = held();
+    if path.file_name().is_none_or(|name| held.contains(name)) {
+        return false;
+    }
     let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = OpenOptions::new()
+    let Ok(file) = OpenOptions::new()
         .read(true)
         .custom_flags(flags.bits() as i32)
         .open(path)
-        .ok()?;
-    if !file.metadata().ok()?.file_type().is_file() {
-        return None;
+    else {
+        return false;
+    };
+    let Ok(held) = file.metadata() else {
+        return false;
+    };
+    if !held.file_type().is_file() || file.try_lock().is_err() {
+        return false;
     }
-    let mut owner = Vec::with_capacity(OWNER_MAX);
-    file.take(OWNER_MAX as u64).read_to_end(&mut owner).ok()?;
-    if owner.len() >= OWNER_MAX {
-        return None;
+    // A sweep that won the lock after another unlinked the record holds a dead inode.
+    let current = std::fs::symlink_metadata(path)
+        .is_ok_and(|now| now.dev() == held.dev() && now.ino() == held.ino());
+    if !current || !remove() {
+        return false;
     }
-    std::str::from_utf8(&owner).ok()?.trim().parse().ok()
+    let _ = std::fs::remove_file(path);
+    true
 }
 
-/// Removes direct `gp-*` children of `root` that are real directories owned by this user
-/// and whose `owner` file, read by `read_owner`, names a pid without `/proc/<pid>`.
-/// Everything else stays. Returns how many it removed.
+/// Removes direct `gp-*` children of `root` that are real directories owned by this user and
+/// whose record `root/locks/<name>` no process holds locked, then unlocked records left
+/// without a dir. A dir without a record stays. Returns how many dirs it removed.
 pub(crate) fn remove_stale(root: &Path) -> usize {
-    let Ok(entries) = std::fs::read_dir(root) else {
+    let uid = getuid().as_raw();
+    let ours = |path: &Path| {
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir() && m.uid() == uid)
+    };
+    let locks = root.join(LOCKS);
+    let named = |entry: &std::fs::DirEntry| entry.file_name().to_string_lossy().starts_with("gp-");
+    let (Ok(entries), true) = (std::fs::read_dir(root), ours(&locks)) else {
         return 0;
     };
-    let uid = getuid().as_raw();
-    // Any doubt about an entry (a symlink, a foreign owner, an unreadable pid) keeps it.
-    let stale = |path: &Path| -> Option<bool> {
-        let meta = std::fs::symlink_metadata(path).ok()?;
-        if !meta.file_type().is_dir() || meta.uid() != uid {
-            return None;
-        }
-        let pid = read_owner(&path.join("owner"))?;
-        Some(!Path::new(&format!("/proc/{pid}")).exists())
-    };
-    entries
+    let removed = entries
         .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("gp-"))
-        .map(|entry| entry.path())
-        .filter(|path| stale(path) == Some(true) && std::fs::remove_dir_all(path).is_ok())
-        .count()
+        .filter(named)
+        .filter(|entry| {
+            let path = entry.path();
+            ours(&path)
+                && with_released(&locks.join(entry.file_name()), || {
+                    std::fs::remove_dir_all(&path).is_ok()
+                })
+        })
+        .count();
+    for record in std::fs::read_dir(&locks).into_iter().flatten().flatten() {
+        let gone = std::fs::symlink_metadata(root.join(record.file_name()))
+            .is_err_and(|e| e.kind() == ErrorKind::NotFound);
+        if named(&record) && gone {
+            with_released(&record.path(), || true);
+        }
+    }
+    removed
 }
 
 /// The host's whole environment (decision 4), from the server's `inherited` variables.
@@ -814,6 +886,7 @@ fn connect(
 pub(crate) mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
 
     fn refused(host: u32) -> ToolError {
@@ -1069,12 +1142,22 @@ pub(crate) mod tests {
         for private in [root.clone(), path.clone(), dir.runtime(), dir.tmp()] {
             assert_eq!(mode(&private), 0o700, "{}", private.display());
         }
-        assert_eq!(mode(&path.join("owner")), 0o600);
-        let owner = std::fs::read_to_string(path.join("owner")).unwrap();
-        assert_eq!(owner, std::process::id().to_string());
+        assert_eq!(mode(&root.join("locks")), 0o700);
+        let pick = dir.pick_in().parent().unwrap().to_path_buf();
+        let records = [&path, &pick].map(|d| root.join("locks").join(d.file_name().unwrap()));
+        for record in &records {
+            assert_eq!(mode(record), 0o600, "{}", record.display());
+            assert!(matches!(
+                File::open(record).unwrap().try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+        }
+        assert!(!path.join("owner").exists() && !pick.join("owner").exists());
         assert!(dir.socket().as_os_str().len() <= SOCKET_PATH_MAX);
         drop(dir);
-        assert!(!path.exists());
+        for gone in [&path, &pick, &records[0], &records[1]] {
+            assert!(gone.symlink_metadata().is_err(), "{}", gone.display());
+        }
     }
 
     #[test]
@@ -1231,41 +1314,135 @@ pub(crate) mod tests {
         assert!(tail.len() <= 64 * 1024, "{} bytes", tail.len());
     }
 
+    /// `root/locks`, made 0700 when missing.
+    fn locks(root: &Path) -> PathBuf {
+        let locks = root.join("locks");
+        DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&locks)
+            .unwrap();
+        locks
+    }
+
+    /// `root/locks/<name>` as an unlocked record.
+    fn record(root: &Path, name: &str) -> PathBuf {
+        let path = locks(root).join(name);
+        std::fs::write(&path, "").unwrap();
+        path
+    }
+
     #[test]
-    fn stale_launch_dirs_with_a_dead_owner_are_removed() {
+    fn stale_launch_dirs_with_an_unlocked_record_are_removed() {
         let root = tempfile::tempdir().unwrap();
-        let make = |name: &str, owner: Option<String>| {
+        let make = |name: &str| {
             let path = root.path().join(name);
             std::fs::create_dir(&path).unwrap();
-            if let Some(owner) = owner {
-                std::fs::write(path.join("owner"), owner).unwrap();
-            }
             path
         };
-        let dead = u32::MAX.to_string();
-        let stale = make("gp-dead01", Some(dead.clone()));
-        let live = make("gp-live01", Some(std::process::id().to_string()));
-        let foreign = make("gp-other1", None);
-        let unrelated = make("keep-me", Some(dead.clone()));
-        // A symlink named like a launch dir, pointing at a victim that looks stale.
+        let stale = make("gp-dead01");
+        let stale_record = record(root.path(), "gp-dead01");
+        let live = make("gp-live01");
+        let held = File::open(record(root.path(), "gp-live01")).unwrap();
+        held.try_lock().unwrap();
+        let foreign = make("gp-other1");
+        let unrelated = make("keep-me");
+        record(root.path(), "keep-me");
+        // A symlink named like a launch dir, pointing at a victim, with an unlocked record.
         let victim = tempfile::tempdir().unwrap();
-        std::fs::write(victim.path().join("owner"), &dead).unwrap();
         std::fs::write(victim.path().join("precious"), "keep").unwrap();
         std::os::unix::fs::symlink(victim.path(), root.path().join("gp-link01")).unwrap();
-        // A launch dir whose `owner` is a symlink to a dead pid.
-        let linked_owner = make("gp-lnkown", None);
-        let pid_file = victim.path().join("pid");
-        std::fs::write(&pid_file, &dead).unwrap();
-        std::os::unix::fs::symlink(&pid_file, linked_owner.join("owner")).unwrap();
+        record(root.path(), "gp-link01");
+        // A launch dir whose record is a symlink to an unlocked file.
+        let linked_record = make("gp-lnkrec");
+        let target = victim.path().join("record");
+        std::fs::write(&target, "").unwrap();
+        std::os::unix::fs::symlink(&target, root.path().join("locks/gp-lnkrec")).unwrap();
 
         assert_eq!(remove_stale(root.path()), 1);
-        assert!(!stale.exists());
-        assert!(live.exists() && foreign.exists() && unrelated.exists() && linked_owner.exists());
+        assert!(!stale.exists() && !stale_record.exists());
+        assert!(live.exists() && foreign.exists() && unrelated.exists() && linked_record.exists());
         assert!(root.path().join("gp-link01").symlink_metadata().is_ok());
         assert_eq!(
             std::fs::read_to_string(victim.path().join("precious")).unwrap(),
             "keep"
         );
+        drop(held);
+    }
+
+    #[test]
+    fn a_dead_pid_forged_into_a_live_launch_dir_keeps_it() {
+        let temp = short_temp();
+        let dir = LaunchDir::create(temp.path()).unwrap();
+        let pick = dir.pick_in().parent().unwrap().to_path_buf();
+        for forged in [dir.path(), &pick] {
+            std::fs::write(forged.join("owner"), u32::MAX.to_string()).unwrap();
+        }
+        let root = dir.path().parent().unwrap();
+
+        assert_eq!(remove_stale(root), 0);
+        assert!(dir.path().exists() && pick.exists());
+    }
+
+    #[test]
+    fn a_record_locked_by_another_process_keeps_the_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("gp-held01");
+        std::fs::create_dir(&dir).unwrap();
+        let path = record(root.path(), "gp-held01");
+        let _holder = ProcessGroup::new(
+            Command::new("flock")
+                .arg(&path)
+                .args(["sleep", "30"])
+                .stdin(Stdio::null())
+                .process_group(0)
+                .spawn()
+                .unwrap(),
+        );
+        let locked = (0..250).any(|_| {
+            let busy = matches!(
+                File::open(&path).unwrap().try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            );
+            if !busy {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            busy
+        });
+        assert!(locked, "flock never took the record");
+
+        assert_eq!(remove_stale_bounded(root.path()), 0);
+        assert!(dir.exists() && path.exists());
+    }
+
+    #[test]
+    fn a_dir_without_a_record_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        // An older server's dir: a dead pid in its inner `owner`, no record.
+        let legacy = root.path().join("gp-legacy");
+        std::fs::create_dir(&legacy).unwrap();
+        std::fs::write(legacy.join("owner"), u32::MAX.to_string()).unwrap();
+        record(root.path(), "gp-other1");
+        std::fs::create_dir(root.path().join("gp-other1")).unwrap();
+
+        assert_eq!(remove_stale(root.path()), 1);
+        assert!(legacy.exists());
+    }
+
+    #[test]
+    fn an_unlocked_record_without_its_dir_is_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let orphan = record(root.path(), "gp-gone01");
+        let held_path = record(root.path(), "gp-held01");
+        let held = File::open(&held_path).unwrap();
+        held.try_lock().unwrap();
+        // A record still being made is no record yet.
+        let pending = record(root.path(), ".new-abcdef");
+
+        assert_eq!(remove_stale(root.path()), 0);
+        assert!(!orphan.exists());
+        assert!(held_path.exists() && pending.exists());
+        drop(held);
     }
 
     /// Runs `remove_stale` off the test thread, so a blocked open fails the test instead of hanging it.
@@ -1274,17 +1451,49 @@ pub(crate) mod tests {
         let root = root.to_path_buf();
         std::thread::spawn(move || done.send(remove_stale(&root)));
         wait.recv_timeout(Duration::from_secs(5))
-            .expect("remove_stale blocked on an owner file")
+            .expect("remove_stale blocked on a record")
     }
 
     #[test]
-    fn a_fifo_owner_keeps_the_dir_without_blocking() {
+    fn a_symlinked_locks_dir_keeps_every_dir_and_fails_the_launch() {
+        let temp = short_temp();
+        let root = pilot_root(temp.path()).unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::write(elsewhere.path().join("gp-dead01"), "").unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), root.join(LOCKS)).unwrap();
+        let dir = root.join("gp-dead01");
+        std::fs::create_dir(&dir).unwrap();
+
+        assert_eq!(remove_stale(&root), 0);
+        assert!(dir.exists());
+        assert!(LaunchDir::create(temp.path()).is_err());
+    }
+
+    #[test]
+    fn a_record_this_process_holds_is_kept_even_when_unlocked() {
+        let root = tempfile::tempdir().unwrap();
+        // Stands in for a filesystem where this process could re-take its own lock.
+        let name = "gp-mine01";
+        let dir = root.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let path = record(root.path(), name);
+        held().insert(name.into());
+
+        let swept = remove_stale(root.path());
+        held().remove(std::ffi::OsStr::new(name));
+        assert_eq!(swept, 0);
+        assert!(dir.exists() && path.exists());
+    }
+
+    #[test]
+    fn a_fifo_record_keeps_the_dir_without_blocking() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("gp-fifo01");
         std::fs::create_dir(&dir).unwrap();
+        let path = locks(root.path()).join("gp-fifo01");
         rustix::fs::mknodat(
             rustix::fs::CWD,
-            dir.join("owner"),
+            &path,
             rustix::fs::FileType::Fifo,
             rustix::fs::Mode::from_raw_mode(0o600),
             0,
@@ -1296,18 +1505,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_owner_that_is_no_short_regular_file_keeps_the_dir() {
+    fn a_record_that_is_no_regular_file_keeps_the_dir() {
         let root = tempfile::tempdir().unwrap();
-        let folder = root.path().join("gp-dirown");
-        std::fs::create_dir_all(folder.join("owner")).unwrap();
-        // A dead pid behind enough zeros to pass the read bound: too long to be an owner file.
-        let long = root.path().join("gp-long01");
-        std::fs::create_dir(&long).unwrap();
-        let padded = format!("{}{}", "0".repeat(OWNER_MAX), u32::MAX);
-        std::fs::write(long.join("owner"), padded).unwrap();
+        let folder = root.path().join("gp-dirrec");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(locks(root.path()).join("gp-dirrec")).unwrap();
 
         assert_eq!(remove_stale_bounded(root.path()), 0);
-        assert!(folder.exists() && long.exists());
+        assert!(folder.exists());
     }
 
     #[test]
