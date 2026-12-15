@@ -577,7 +577,8 @@ impl DemoView {
     /// `--context-menu`, `--compose` and `--secret` flags and the `--dir <path>`, `--fetch <url>`,
     /// `--board-shapes <n>`, `--render-delay-ms <n>`, `--late-paint-ms <n>`, `--ticker-ms <n>`,
     /// `--ticker-heavy <n>`, `--notes-bytes <n>`, `--slow-phase <render|prepaint|paint:MS>`,
-    /// `--quads <opaque|translucent:N>` and `--cached-views <mode>` pairs from `args`; unknown args are ignored.
+    /// `--quads <opaque|translucent:N>` and `--cached-views <mode>` pairs from `args`; unknown
+    /// args are ignored.
     pub fn configure(&mut self, args: &[String]) {
         if args.iter().any(|arg| arg == "--list") {
             self.list = true;
