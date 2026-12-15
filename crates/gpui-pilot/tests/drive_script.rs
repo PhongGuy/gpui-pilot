@@ -160,3 +160,27 @@ fn the_drive_log_never_holds_text_typed_into_a_masked_or_redacted_input() {
     assert!(stdout.contains("ElementNotFound: "), "{stdout}");
     assert!(stdout.contains("> type {\"text\": \"plain\"}"), "{stdout}");
 }
+
+#[test]
+fn the_drive_log_never_holds_text_composed_with_redact() {
+    let secret = "Wm5$kR2@z";
+    let commands = format!(
+        concat!(
+            "launch {{\"mode\": \"headless\", \"width\": 640, \"height\": 400, \"build\": false}}\n",
+            "compose {{\"text\": \"{secret}\", \"target\": {{\"id\": [\"name\"]}}, \"redact\": true}}\n",
+            "compose {{\"end\": \"cancel\"}}\n",
+            "close\n",
+        ),
+        secret = secret,
+    );
+    let (stdout, _out) = drive(&commands);
+    assert_eq!(leaks(&stdout, secret), Vec::<String>::new(), "{stdout}");
+    assert!(
+        stdout.contains("> compose {\"text\": \"<redacted 9 chars>\""),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("> compose {\"end\": \"cancel\"}"),
+        "{stdout}"
+    );
+}
