@@ -441,7 +441,7 @@ impl Driver {
             root,
             temp,
             timeouts,
-            tool_path: std::env::var_os("PATH").unwrap_or_default(),
+            tool_path: sandbox::SANDBOX_PATH.into(),
             running: None,
             kept: None,
             secrets: Vec::new(),
@@ -450,7 +450,7 @@ impl Driver {
         }
     }
 
-    /// The PATH `preflight` searches. `Driver::new` sets `tool_path` from the server's own
+    /// The PATH `preflight` searches. `Driver::new` sets `tool_path` to the sandbox's own
     /// `PATH`; only tests replace it.
     #[cfg(test)]
     pub fn with_tool_path(self, path: OsString) -> Driver {
@@ -1435,6 +1435,16 @@ mod tests {
             .launch(launch(json!({"mode": "headless", "network": "pasta"})))
             .unwrap_err();
         assert_eq!(error.code(), ErrorCode::Unsupported);
+    }
+
+    #[test]
+    fn preflight_searches_the_path_the_sandbox_runs_its_tools_with() {
+        let (driver, _root) = fixture(None);
+        let output = sandbox::Output::new(1280, 800, 1.0);
+        let inherited = [("PATH".into(), "/opt/tools/bin:/usr/bin".into())];
+        let env = sandbox::Sandbox::new("/tmp/gp-path", output).env(inherited);
+        let path = env.into_iter().find(|(key, _)| key == "PATH").unwrap().1;
+        assert_eq!(driver.tool_path, path);
     }
 
     #[test]
