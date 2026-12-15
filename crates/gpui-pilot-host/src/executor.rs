@@ -15,7 +15,7 @@ use gpui_kit::{
 use gpui_pilot_protocol::{
     Answered, BuildInfo, ComposeEnd, DialogInfo, DialogLevel, ErrorCode, KeyPhase, Modifier,
     MouseButton, Node, Outcome, PickAnswer, PilotError, PromptInfo, PromptKind, Recorder, Rect,
-    Reply, Request, Target, WaitUntil, Wheel, WindowInfo, hover_wait_ms,
+    Reply, Request, Target, WaitUntil, Wheel, WindowInfo, hover_wait_ms, remaining_ms,
 };
 use image::{ImageFormat, imageops};
 
@@ -371,12 +371,14 @@ impl Pilot {
                 let held_button = button;
                 let button = gpui_button(button)?;
                 // The drop end is only observed; the source must be enabled, as a click target
-                // must, and is pressed once both ends are actionable.
+                // must, and is pressed once both ends are actionable. Both share one deadline.
+                let started = Instant::now();
                 let end = self
                     .act(&window, cx, &to, timeout_ms, false, |_, _, _| {})
                     .await?;
+                let left_ms = remaining_ms(started, timeout_ms);
                 let start = self
-                    .act(&window, cx, &from, timeout_ms, true, |window, cx, a| {
+                    .act(&window, cx, &from, left_ms, true, |window, cx, a| {
                         dispatch_events(window, cx, drag_press(a.at, button, modifiers));
                     })
                     .await?;

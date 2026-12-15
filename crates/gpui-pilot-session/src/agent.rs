@@ -16,7 +16,7 @@ use gpui_pilot_protocol::{
     BackendFrame, ClientFrame, ErrorCode, KeyPhase, LaunchParams, MAX_NOTCHES, MouseButton,
     NOTCH_MS_RANGE, Node, Outcome, PROTOCOL_VERSION, PickAnswer, PilotError, REFRESH_RATES_HZ,
     Rect, Reply, Request, Target, WaitUntil, WindowInfo, hover_wait_ms, read_line,
-    read_line_lenient, write_line,
+    read_line_lenient, remaining_ms, write_line,
 };
 
 use rustix::event::{PollFd, PollFlags, Timespec};
@@ -979,10 +979,13 @@ impl Agent {
                 // Resolve the drop end first, only observing it, so a missing target refuses
                 // before the source is pressed. A held drag skips the release and leaves the
                 // button down for `DragOn`; the server refuses modifiers with `hold`.
+                // Both ends share one deadline.
+                let started = Instant::now();
                 let end = self.act(&to, timeout_ms, false, |_, _, _| Ok(()))?;
                 let end_at = end.at;
                 let steps = steps.clamp(1, 100);
-                let start = self.act(&from, timeout_ms, true, |session, pid, at| {
+                let left_ms = remaining_ms(started, timeout_ms);
+                let start = self.act(&from, left_ms, true, |session, pid, at| {
                     if hold {
                         session.hold(pid, at, end_at, steps, button)
                     } else {
