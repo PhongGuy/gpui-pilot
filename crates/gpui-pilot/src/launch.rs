@@ -33,6 +33,8 @@ const EXIT_LOG_LINES: usize = 8;
 const EXITED_EARLY: &str = "the host exited before connecting";
 /// The longest socket path `sun_path` holds, without its terminating NUL.
 pub(crate) const SOCKET_PATH_MAX: usize = 107;
+/// The most an `owner` file is read: a pid is ten digits, so a read that fills this is no pid.
+const OWNER_MAX: usize = 32;
 
 /// The launch directory's socket path would not fit in `sun_path`. `Display` names the path,
 /// its length and the limit, and suggests a shorter `TMPDIR`.
@@ -253,8 +255,28 @@ impl LaunchDir {
     }
 }
 
+/// The pid an `owner` file names, or `None` on any doubt. The app can write in its launch dir, so
+/// the open never blocks or follows a link, only a regular file is read, and only `OWNER_MAX` bytes.
+fn read_owner(path: &Path) -> Option<u32> {
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.file_type().is_file() {
+        return None;
+    }
+    let mut owner = Vec::with_capacity(OWNER_MAX);
+    file.take(OWNER_MAX as u64).read_to_end(&mut owner).ok()?;
+    if owner.len() >= OWNER_MAX {
+        return None;
+    }
+    std::str::from_utf8(&owner).ok()?.trim().parse().ok()
+}
+
 /// Removes direct `gp-*` children of `root` that are real directories owned by this user
-/// and whose `owner` file, read with `O_NOFOLLOW`, names a pid without `/proc/<pid>`.
+/// and whose `owner` file, read by `read_owner`, names a pid without `/proc/<pid>`.
 /// Everything else stays. Returns how many it removed.
 pub(crate) fn remove_stale(root: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(root) else {
@@ -267,15 +289,7 @@ pub(crate) fn remove_stale(root: &Path) -> usize {
         if !meta.file_type().is_dir() || meta.uid() != uid {
             return None;
         }
-        let mut owner = String::new();
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(OFlags::NOFOLLOW.bits() as i32)
-            .open(path.join("owner"))
-            .ok()?
-            .read_to_string(&mut owner)
-            .ok()?;
-        let pid: u32 = owner.trim().parse().ok()?;
+        let pid = read_owner(&path.join("owner"))?;
         Some(!Path::new(&format!("/proc/{pid}")).exists())
     };
     entries
@@ -1251,6 +1265,48 @@ pub(crate) mod tests {
             std::fs::read_to_string(victim.path().join("precious")).unwrap(),
             "keep"
         );
+    }
+
+    /// Runs `remove_stale` off the test thread, so a blocked open fails the test instead of hanging it.
+    fn remove_stale_bounded(root: &Path) -> usize {
+        let (done, wait) = std::sync::mpsc::channel();
+        let root = root.to_path_buf();
+        std::thread::spawn(move || done.send(remove_stale(&root)));
+        wait.recv_timeout(Duration::from_secs(5))
+            .expect("remove_stale blocked on an owner file")
+    }
+
+    #[test]
+    fn a_fifo_owner_keeps_the_dir_without_blocking() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("gp-fifo01");
+        std::fs::create_dir(&dir).unwrap();
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            dir.join("owner"),
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+
+        assert_eq!(remove_stale_bounded(root.path()), 0);
+        assert!(dir.exists());
+    }
+
+    #[test]
+    fn an_owner_that_is_no_short_regular_file_keeps_the_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("gp-dirown");
+        std::fs::create_dir_all(folder.join("owner")).unwrap();
+        // A dead pid behind enough zeros to pass the read bound: too long to be an owner file.
+        let long = root.path().join("gp-long01");
+        std::fs::create_dir(&long).unwrap();
+        let padded = format!("{}{}", "0".repeat(OWNER_MAX), u32::MAX);
+        std::fs::write(long.join("owner"), padded).unwrap();
+
+        assert_eq!(remove_stale_bounded(root.path()), 0);
+        assert!(folder.exists() && long.exists());
     }
 
     #[test]
