@@ -912,7 +912,8 @@ impl Agent {
                 timeout_ms,
                 settle_ms,
             } => {
-                // An untypable character must refuse before the focusing click changes anything.
+                // An untypable character refuses this piece before its focusing click or any key;
+                // the server's earlier pieces of a long text are already typed.
                 self.session.check_text(&text)?;
                 if let Some(target) = target {
                     self.act(&target, timeout_ms, true, |session, pid, at| {

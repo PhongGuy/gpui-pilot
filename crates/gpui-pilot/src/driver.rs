@@ -41,7 +41,7 @@ const LAUNCH_SCALE: std::ops::RangeInclusive<f32> = 0.5..=4.0;
 const MAX_DEVICE_SIDE: f32 = 8192.0;
 /// How long a host whose socket closed gets to report its exit status.
 const CRASH_WAIT: Duration = Duration::from_secs(2);
-/// Characters a headless `type` sends per request. Every key can cost the app a frame, so each
+/// Characters a `type` sends per request. Every key can cost the app a frame, so each
 /// chunk gets its own reply deadline and the app draws between chunks.
 const TYPE_CHUNK_CHARS: usize = 40;
 /// A screenshot's own budget; `REPLY_MARGIN` comes on top.
@@ -393,15 +393,25 @@ struct TypePiece {
 
 /// Splits `text` into `TYPE_CHUNK_CHARS` pieces on `char` boundaries, which is how the host
 /// types (one keystroke per `char`), so no piece separates anything the host keeps together.
-/// The focusing timeout rides the first piece and the settle only the last.
+/// A CRLF is never cut, since the session types it as one Return: a piece ending on its `\r`
+/// takes the `\n` too. The focusing timeout rides the first piece and the settle only the last.
 fn type_pieces(text: &str, timeout_ms: u64, settle_ms: u64) -> Vec<TypePiece> {
     let chars: Vec<char> = text.chars().collect();
-    let count = chars.chunks(TYPE_CHUNK_CHARS).count();
-    chars
-        .chunks(TYPE_CHUNK_CHARS)
+    let mut cuts = Vec::new();
+    let mut start = 0;
+    while start < chars.len() {
+        let mut end = (start + TYPE_CHUNK_CHARS).min(chars.len());
+        if chars[end - 1] == '\r' && chars.get(end) == Some(&'\n') {
+            end += 1;
+        }
+        cuts.push(start..end);
+        start = end;
+    }
+    let count = cuts.len();
+    cuts.into_iter()
         .enumerate()
-        .map(|(i, piece)| TypePiece {
-            text: piece.iter().collect(),
+        .map(|(i, cut)| TypePiece {
+            text: chars[cut].iter().collect(),
             timeout_ms: if i == 0 { timeout_ms } else { 0 },
             settle_ms: if i + 1 == count { settle_ms } else { 0 },
         })
@@ -904,16 +914,12 @@ impl Driver {
         Ok(result)
     }
 
-    /// Sends a long headless `type` as `TYPE_CHUNK_CHARS` pieces, each with its own reply
-    /// deadline. The focusing click rides the first piece and only the last one settles, so a
-    /// text of one chunk or less is a single plain call. A failure reports a lower bound on
+    /// Sends a long `type` as `TYPE_CHUNK_CHARS` pieces, each with its own reply deadline, in
+    /// either backend. The focusing click rides the first piece and only the last one settles,
+    /// so a text of one chunk or less is a single plain call. A failure reports a lower bound on
     /// the characters typed, since the failing chunk may be partly typed.
     fn type_chunks(&mut self, args: TypeArgs, budget: Duration) -> Result<Reply, ToolError> {
-        let headless = self
-            .running
-            .as_ref()
-            .is_some_and(|r| r.mode == Mode::Headless);
-        if !headless || args.text.chars().count() <= TYPE_CHUNK_CHARS {
+        if self.running.is_none() || args.text.chars().count() <= TYPE_CHUNK_CHARS {
             return self.call(args.request(), budget);
         }
         let total = args.text.chars().count();
@@ -1251,6 +1257,14 @@ mod tests {
         assert_eq!(lens, [40, 1]);
         assert_eq!((pieces[0].timeout_ms, pieces[0].settle_ms), (500, 0));
         assert_eq!((pieces[1].timeout_ms, pieces[1].settle_ms), (0, 200));
+    }
+
+    #[test]
+    fn a_crlf_across_the_cut_stays_in_one_piece() {
+        let text = format!("{}\r\n{}", "a".repeat(39), "b".repeat(10));
+        let pieces = type_pieces(&text, 0, 0);
+        let texts: Vec<&str> = pieces.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(texts, [&text[..41], &text[41..]]);
     }
 
     #[test]
@@ -2575,6 +2589,25 @@ mod tests {
                 write_line(&mut writer, &BackendFrame::new(frame.id, outcome)).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn a_long_session_type_goes_out_in_chunks_and_reports_what_was_typed() {
+        let (mut driver, _root) = fixture(None);
+        let project = driver.root.clone();
+        hold_in(
+            &mut driver,
+            "/usr/bin/sleep",
+            &["60"],
+            Mode::Session,
+            project,
+            failing_second_type_host(),
+        );
+        let text = "x".repeat(100);
+        let args = serde_json::from_value::<TypeArgs>(json!({"text": text})).unwrap();
+        let error = driver.type_text(args).unwrap_err();
+        assert_eq!(error.details["typed"], json!(40), "{error:?}");
+        driver.close(false).unwrap();
     }
 
     #[test]
