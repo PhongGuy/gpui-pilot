@@ -126,7 +126,7 @@ pub struct FrameReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phases: Option<FramePhases>,
     /// GPU time and fragments over the lazily rendered frames. Absent when none was measured;
-    /// `warnings` says why when it was asked for.
+    /// `warnings` says why when a frame rendered lazily.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<FrameGpu>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
