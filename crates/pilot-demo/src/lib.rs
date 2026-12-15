@@ -37,6 +37,8 @@ pub const HANDLE: f32 = 8.;
 pub struct Shape {
     pub id: &'static str,
     pub label: &'static str,
+    /// A longer text published as the shape's accessibility description, if any.
+    pub description: Option<&'static str>,
     pub role: Role,
     pub x: f32,
     pub y: f32,
@@ -70,6 +72,7 @@ fn board_shapes() -> Vec<Shape> {
     let shape = |id, label, role, (x, y, w, h), handle| Shape {
         id,
         label,
+        description: None,
         role,
         x,
         y,
@@ -78,7 +81,7 @@ fn board_shapes() -> Vec<Shape> {
         selected: false,
         handle,
     };
-    vec![
+    let mut shapes = vec![
         shape(
             "shape-1",
             "Frame",
@@ -114,7 +117,9 @@ fn board_shapes() -> Vec<Shape> {
             (410., 10., 120., 100.),
             None,
         ),
-    ]
+    ];
+    shapes[2].description = Some("The second card, with a longer text than its label");
+    shapes
 }
 
 /// `n` (at least 3) shapes on a grid over the board, for `--board-shapes <n>`: the last covers
@@ -130,6 +135,7 @@ pub fn grid_shapes(n: usize) -> Vec<Shape> {
         .map(|i| Shape {
             id: leak(format!("shape-{i}")),
             label: leak(format!("Shape {i}")),
+            description: None,
             role: Role::Group,
             x: (i % cols) as f32 * cw + cw * 0.1,
             y: (i / cols) as f32 * ch + ch * 0.1,
@@ -1816,6 +1822,9 @@ impl DemoView {
                             let mut node = accesskit::Node::new(shape.role);
                             node.set_author_id(shape.id);
                             node.set_label(shape.label);
+                            if let Some(description) = shape.description {
+                                node.set_description(description);
+                            }
                             node.set_selected(shape.selected);
                             node.set_bounds(device((shape.x, shape.y, shape.w, shape.h)));
                             let id = b.synthetic_node_id(shape.id);

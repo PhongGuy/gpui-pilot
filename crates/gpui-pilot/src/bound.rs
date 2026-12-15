@@ -1,5 +1,5 @@
-//! Keeps element text values in tool results bounded: a long `value` is cut to its head and
-//! tail with its length beside it, and `tree` can ask for a slice of one element's value.
+//! Keeps element text in tool results bounded: a long `value` or `description` is cut to its
+//! head and tail with its length beside it, and `tree` can ask for a slice of one element's value.
 
 use serde_json::Value;
 
@@ -12,15 +12,19 @@ pub(crate) const VALUE_KEEP_CHARS: usize = 400;
 /// The longest slice `tree`'s `value_slice` may ask for, in characters.
 pub(crate) const MAX_SLICE_CHARS: u64 = 65_536;
 
-/// Cuts every node value in `reply` longer than the cap. A node is any object with an array
-/// `path`, an object `bounds` and a string `value`; one already carrying `value_chars` (a
-/// slice) is left as it is.
+/// Cuts every node value and description in `reply` longer than the cap. A node is any object
+/// with an array `path` and an object `bounds`; a field whose `<field>_chars` is already present
+/// (a slice) is left as it is.
 pub(crate) fn bound_values(reply: &mut Value) {
     match reply {
         Value::Array(items) => items.iter_mut().for_each(bound_values),
         Value::Object(fields) => {
-            if is_node(fields) && !fields.contains_key("value_chars") {
-                cut(fields, "value");
+            if is_node(fields) {
+                for field in ["value", "description"] {
+                    if !fields.contains_key(&format!("{field}_chars")) {
+                        cut(fields, field);
+                    }
+                }
             }
             fields.values_mut().for_each(bound_values);
         }
@@ -31,7 +35,6 @@ pub(crate) fn bound_values(reply: &mut Value) {
 fn is_node(fields: &serde_json::Map<String, Value>) -> bool {
     fields.get("path").is_some_and(Value::is_array)
         && fields.get("bounds").is_some_and(Value::is_object)
-        && fields.get("value").is_some_and(Value::is_string)
 }
 
 /// Cuts the string `field` of `fields` past the cap to its head and tail, beside
@@ -142,6 +145,41 @@ mod tests {
         bound_values(&mut reply);
         assert_eq!(reply["matches"][0]["value_cut"], json!(true));
         assert_eq!(reply["message"].as_str().unwrap().len(), text.len());
+    }
+
+    #[test]
+    fn a_long_description_on_a_node_without_a_value_is_cut() {
+        let text = "d".repeat(2500);
+        let mut reply = json!({"nodes": [{"path": ["board", "shape-1"], "description": text,
+            "bounds": {"x": 0, "y": 0, "w": 1, "h": 1}, "visible": true, "depth": 1}]});
+        bound_values(&mut reply);
+        let node = &reply["nodes"][0];
+        let kept = node["description"].as_str().unwrap().chars().count();
+        assert_eq!(kept, 2 * VALUE_KEEP_CHARS + 1);
+        assert_eq!(node["description_chars"], json!(2500));
+        assert_eq!(node["description_cut"], json!(true));
+        assert!(node.get("value").is_none() && node.get("value_cut").is_none());
+    }
+
+    #[test]
+    fn a_node_with_a_long_value_and_description_is_cut_on_both() {
+        let text = big();
+        let mut reply = json!({"nodes": [node(json!(["a"]), &text)]});
+        reply["nodes"][0]["description"] = json!("é".repeat(VALUE_CAP_CHARS + 1));
+        bound_values(&mut reply);
+        let node = &reply["nodes"][0];
+        assert_eq!(node["value_chars"], json!(3_000_000));
+        assert_eq!(node["description_chars"], json!(VALUE_CAP_CHARS + 1));
+        assert_eq!(node["description_cut"], json!(true));
+    }
+
+    #[test]
+    fn a_short_description_leaves_the_node_byte_identical() {
+        let mut reply = json!({"nodes": [{"path": ["a"], "description": "short",
+            "bounds": {"x": 0, "y": 0, "w": 1, "h": 1}, "visible": true, "depth": 0}]});
+        let before = serde_json::to_string(&reply).unwrap();
+        bound_values(&mut reply);
+        assert_eq!(serde_json::to_string(&reply).unwrap(), before);
     }
 
     #[test]

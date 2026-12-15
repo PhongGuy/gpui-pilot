@@ -1093,3 +1093,27 @@ fn version_sixteen_composes() {
     assert_eq!(value["active"], json!(false));
     assert_eq!(serde_json::from_value::<Reply>(value).unwrap(), closed);
 }
+
+#[test]
+fn a_node_description_round_trips_and_is_absent_from_older_frames() {
+    let mut node = Node::new(
+        vec![Segment::Str("shape-2".into())],
+        Rect::new(0.0, 0.0, 9.0, 9.0),
+        true,
+        1,
+    );
+    node.name = Some("Card B".into());
+    node.description = Some("The second card".into());
+    let value = serde_json::to_value(&node).unwrap();
+    assert_eq!(value["description"], json!("The second card"));
+    assert_eq!(serde_json::from_value::<Node>(value).unwrap(), node);
+
+    // A node without one serialises without the key, and a frame from an older host reads.
+    node.description = None;
+    let plain = serde_json::to_value(&node).unwrap();
+    assert!(plain.get("description").is_none(), "{plain}");
+    let older = json!({"path": ["shape-2"], "name": "Card B",
+                       "bounds": {"x": 0.0, "y": 0.0, "w": 9.0, "h": 9.0},
+                       "visible": true, "depth": 1});
+    assert_eq!(serde_json::from_value::<Node>(older).unwrap(), node);
+}

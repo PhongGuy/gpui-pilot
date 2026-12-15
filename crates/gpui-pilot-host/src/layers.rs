@@ -195,6 +195,10 @@ pub fn authored(
         let mut row = Observed::new(path, area);
         row.role = Some(node.role());
         row.label = node.label().map(str::to_owned);
+        row.description = node
+            .description()
+            .filter(|d| !d.is_empty())
+            .map(str::to_owned);
         row.selected = node.is_selected();
         row.visible = node.bounds().is_some()
             && parent_area.is_none_or(|p| p.contains(&centre))
@@ -781,6 +785,35 @@ mod tests {
             Some(Authored::new(board, logical(50., 50., 300., 200.)))
         );
         assert_eq!((found[0].value.clone(), found[0].checked), (None, None));
+    }
+
+    #[test]
+    fn an_authored_leaf_reports_its_description_and_an_empty_one_reads_as_none() {
+        let board = node_id(&path(&["board"]));
+        let mut described = shape("shape-1", rect(0., 0., 20., 20.));
+        described.set_description("The first shape");
+        let mut empty = shape("shape-2", rect(20., 0., 40., 20.));
+        empty.set_description("");
+        let update = tree(
+            vec![board],
+            vec![
+                (NodeId(500), described),
+                (NodeId(501), empty),
+                (NodeId(502), shape("shape-3", rect(40., 0., 60., 20.))),
+                (
+                    board,
+                    group(
+                        Role::Canvas,
+                        rect(0., 0., 100., 100.),
+                        vec![NodeId(500), NodeId(501), NodeId(502)],
+                    ),
+                ),
+            ],
+        );
+        let known = Observed::new(path(&["board"]), logical(0., 0., 100., 100.));
+        let found = shapes(&update, &[known], 1.0);
+        let descriptions: Vec<_> = found.iter().map(|o| o.description.as_deref()).collect();
+        assert_eq!(descriptions, [Some("The first shape"), None, None]);
     }
 
     #[test]
