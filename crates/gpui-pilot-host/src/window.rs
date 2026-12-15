@@ -334,9 +334,7 @@ impl PilotWindow {
     pub(crate) fn close(&self) -> bool {
         // A recording ends with its window, so its trace ends here even when no callback runs.
         let trace = self.0.borrow_mut().trace.take();
-        if let Some(trace) = trace {
-            trace.end();
-        }
+        drop(trace);
         let Some(callback) = self.0.borrow_mut().close.take() else {
             return false;
         };
@@ -532,9 +530,7 @@ impl PilotWindow {
                 GpuOutcome::Nothing => {}
             }
         }
-        if let Some(trace) = trace {
-            trace.end();
-        }
+        drop(trace);
         recorder
     }
 

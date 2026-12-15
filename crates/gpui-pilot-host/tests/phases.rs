@@ -198,6 +198,23 @@ fn stop_and_close_leave_trace_as_start_found_it() {
     assert_eq!(states, (false, true, false, true, false));
 }
 
+#[test]
+fn a_window_the_app_removes_mid_recording_ends_its_trace() {
+    let _serial = serial();
+    let states = with_demo(640., 400., 1.0, |mut h| async move {
+        first_frame(&h).await;
+        h.cx.update(|cx| cx.set_quit_mode(QuitMode::Explicit));
+        let pilot = Pilot::new(h.platform.clone());
+        start(&mut h, &pilot).await;
+        let during = trace_enabled();
+        h.cx.update_window(h.window.into(), |_, window, _| window.remove_window())
+            .unwrap();
+        idle(&h, 50).await;
+        (during, trace_enabled())
+    });
+    assert_eq!(states, (true, false));
+}
+
 const SLOW_MS: u64 = 25;
 
 /// Scrolls the list with the demo sleeping `SLOW_MS` in `phase` on every draw.
