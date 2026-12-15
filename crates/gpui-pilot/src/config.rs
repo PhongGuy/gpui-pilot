@@ -132,8 +132,15 @@ const SHADOWED: [&str; 4] = ["/run", "/var/run", "/tmp/.X11-unix", "/tmp/.ICE-un
 const WHOLE: [&str; 5] = ["/", "/tmp", "/proc", "/dev", "/sys"];
 
 /// Refuses a bind (`path` or `path:rw`, mounted at the same place) that is relative, holds
-/// `..`, or reaches the desktop session, lexically or through a symlink in the source.
+/// `..`, or reaches the desktop session or a pilot root, lexically or through a symlink in the
+/// source.
 fn check_bind(spec: &str) -> Result<(), String> {
+    check_bind_in(spec, &crate::launch::temp_root(std::env::var_os("TMPDIR")))
+}
+
+/// `check_bind` with `temp` as the server's temp root: session dirs sit in `/tmp`'s pilot root
+/// and headless ones in `temp`'s, so a bind at, under or above either is refused.
+fn check_bind_in(spec: &str, temp: &Path) -> Result<(), String> {
     let path = Path::new(spec.strip_suffix(":rw").unwrap_or(spec));
     if !path.is_absolute() {
         return Err("the path must be absolute".into());
@@ -143,13 +150,19 @@ fn check_bind(spec: &str) -> Result<(), String> {
     }
     // `components` drops `.`, repeated and trailing slashes, which is the lexical normal form.
     let lexical: PathBuf = path.components().collect();
-    let pilot_root = format!("/tmp/gpui-pilot-{}", rustix::process::getuid().as_raw());
+    let name = format!("gpui-pilot-{}", rustix::process::getuid().as_raw());
+    let pilot_roots: Vec<PathBuf> = [Path::new("/tmp"), temp]
+        .iter()
+        .map(|dir| dir.join(&name).components().collect::<PathBuf>())
+        .flat_map(|root| [resolved(&root), Some(root)])
+        .flatten()
+        .collect();
     let reaches = |path: &Path| {
         WHOLE.iter().any(|whole| path == Path::new(whole))
-            || SHADOWED
+            || SHADOWED.iter().any(|root| path.starts_with(root))
+            || pilot_roots
                 .iter()
-                .chain([&pilot_root.as_str()])
-                .any(|root| path.starts_with(root))
+                .any(|root| path.starts_with(root) || root.starts_with(path))
     };
     if reaches(&lexical) || resolved(&lexical).is_some_and(|real| reaches(&real)) {
         return Err("it would expose the desktop session or the sandbox's own files".into());
@@ -454,6 +467,33 @@ mod tests {
             ["/srv/fixtures:rw"]
         );
         assert!(bind("/tmp/fixtures").is_ok());
+    }
+
+    #[test]
+    fn binds_that_reach_the_pilot_root_under_tmpdir_are_refused() {
+        let outer = tempfile::tempdir().unwrap();
+        let temp = outer.path().join("tmp");
+        let root = temp.join(format!("gpui-pilot-{}", rustix::process::getuid().as_raw()));
+        let sibling = outer.path().join("fixtures");
+        for dir in [&root, &sibling] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for path in [
+            &root,
+            &root.join("gp-abc/run"),
+            &temp,
+            &outer.path().to_owned(),
+        ] {
+            for spec in [path.display().to_string(), format!("{}:rw", path.display())] {
+                assert!(check_bind_in(&spec, &temp).is_err(), "{spec}");
+            }
+        }
+        assert!(check_bind_in(&sibling.display().to_string(), &temp).is_ok());
+        // A TMPDIR reached through a symlink guards its real pilot root too.
+        let link = outer.path().join("link");
+        std::os::unix::fs::symlink(&temp, &link).unwrap();
+        assert!(check_bind_in(&root.display().to_string(), &link).is_err());
+        assert!(check_bind_in(&temp.display().to_string(), &link).is_err());
     }
 
     /// Loads `binds` from a config in a fresh project dir; returns the dir's real path too.
