@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 
 pub mod stats;
 
-pub use stats::{BuildInfo, FrameCost, FramePhases, FrameReport, Phases, Recorder, Spread};
+pub use stats::{
+    BuildInfo, CountSpread, FrameCost, FrameGpu, FramePhases, FrameReport, GpuCost, GpuWarning,
+    Phases, Recorder, Spread,
+};
 
 /// The protocol revision both ends must agree on in `hello`.
 pub const PROTOCOL_VERSION: u32 = 16;
@@ -662,6 +665,7 @@ impl Wheel {
 
 /// The successful result of a `Request`; `Closed` answers `Close`.
 #[non_exhaustive]
+#[allow(clippy::large_enum_variant)] // boxing `Frames` would change a public variant
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Reply {

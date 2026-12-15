@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use gpui_pilot_protocol::stats::MAX_STAMPS;
 use gpui_pilot_protocol::{
-    BuildInfo, FrameCost, FramePhases, FrameReport, Phases, Recorder, Spread,
+    BuildInfo, CountSpread, FrameCost, FrameGpu, FramePhases, FrameReport, GpuCost, GpuWarning,
+    Phases, Recorder, Spread,
 };
 use serde_json::json;
 
@@ -169,6 +170,7 @@ fn the_report_keeps_nulls_and_omits_absent_work_and_build() {
     );
     assert!(!object.contains_key("render"), "{value}");
     assert!(!object.contains_key("phases"), "{value}");
+    assert!(!object.contains_key("gpu"), "{value}");
     assert_eq!(value["warnings"], json!([]));
     assert_eq!(
         serde_json::from_value::<FrameReport>(value).unwrap(),
@@ -328,4 +330,103 @@ fn frame_costs_hands_back_each_stamps_cost_in_order() {
     assert_eq!(costs[0].and_then(|c| c.phases), Some(phases_ms(2, 3, 4)));
     assert_eq!(costs[0].map(|c| c.work), Some(Duration::from_millis(10)));
     assert_eq!(costs[1], None);
+}
+
+fn gpu(fragments: u64, time_us: Option<u64>) -> GpuCost {
+    GpuCost::new(time_us.map(Duration::from_micros), fragments)
+}
+
+fn counts(s: &CountSpread) -> (u32, u64, u64, u64, u64) {
+    (s.count, s.median, s.p95, s.p99, s.max)
+}
+
+#[test]
+fn gpu_spreads_over_the_frames_that_carry_it() {
+    let t0 = Instant::now();
+    let mut recorder = Recorder::new(t0, 60_000, 100);
+    for (i, at) in [0.0, 16.0, 33.0, 50.0].into_iter().enumerate() {
+        assert_eq!(recorder.stamped(), i);
+        recorder.frame(ms(t0, at), cost(5, Some(1)));
+    }
+    assert_eq!(recorder.stamped(), 4);
+    recorder.set_gpu(0, gpu(300, Some(40)));
+    recorder.set_gpu(1, gpu(100, Some(20)));
+    // Frame 2 read back, so it has no entry; frame 3's adapter gave no timestamp.
+    recorder.set_gpu(3, gpu(200, None));
+    let report = recorder.finish(ms(t0, 60.0), None);
+    let FrameGpu {
+        time, fragments, ..
+    } = report.gpu.clone().expect("gpu");
+    assert_eq!(counts(&fragments), (3, 200, 300, 300, 300));
+    assert_eq!(spread(&time), (2, 0.02, 0.04, 0.04, 0.04));
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn stamped_stops_growing_once_the_recorder_is_full() {
+    let t0 = Instant::now();
+    let mut recorder = Recorder::new(t0, 60_000, 100);
+    for _ in 0..MAX_STAMPS {
+        recorder.frame(t0, None);
+    }
+    assert_eq!(recorder.stamped(), MAX_STAMPS);
+    recorder.frame(t0, cost(1, Some(1)));
+    assert_eq!(recorder.stamped(), MAX_STAMPS);
+}
+
+#[test]
+fn set_gpu_ignores_a_missing_or_uncosted_stamp() {
+    let t0 = Instant::now();
+    let mut recorder = Recorder::new(t0, 60_000, 100);
+    recorder.frame(t0, None);
+    recorder.set_gpu(0, gpu(10, None));
+    recorder.set_gpu(7, gpu(10, None));
+    assert_eq!(recorder.finish(ms(t0, 20.0), None).gpu, None);
+}
+
+#[test]
+fn the_first_gpu_warning_is_reported_once_after_the_others() {
+    let t0 = Instant::now();
+    let mut recorder = Recorder::new(t0, 60_000, 100);
+    recorder.frame(t0, cost(4, None));
+    recorder.warn_gpu(GpuWarning::Misaligned);
+    recorder.warn_gpu(GpuWarning::Failed);
+    recorder.warn_gpu(GpuWarning::Misaligned);
+    let report = recorder.finish(ms(t0, 20.0), None);
+    assert_eq!(
+        report.warnings,
+        ["readback_in_work", "gpu_stats_misaligned"]
+    );
+    assert_eq!(report.gpu, None);
+}
+
+#[test]
+fn each_gpu_warning_has_its_token() {
+    assert_eq!(GpuWarning::Unsupported.token(), "gpu_stats_unsupported");
+    assert_eq!(GpuWarning::Misaligned.token(), "gpu_stats_misaligned");
+    assert_eq!(GpuWarning::Failed.token(), "gpu_stats_failed");
+    assert_eq!(GpuWarning::Off.token(), "gpu_stats_off");
+}
+
+#[test]
+fn gpu_omits_an_absent_time_and_an_old_report_deserializes() {
+    let t0 = Instant::now();
+    let mut recorder = Recorder::new(t0, 60_000, 100);
+    recorder.frame(t0, cost(4, Some(1)));
+    recorder.set_gpu(0, gpu(2560, None));
+    let report = recorder.finish(ms(t0, 20.0), None);
+    let mut value = serde_json::to_value(&report).unwrap();
+    assert_eq!(
+        value["gpu"],
+        json!({"fragments": {"count": 1, "median": 2560, "p95": 2560, "p99": 2560, "max": 2560}})
+    );
+    assert_eq!(
+        serde_json::from_value::<FrameReport>(value.clone()).unwrap(),
+        report
+    );
+    value.as_object_mut().unwrap().remove("gpu");
+    let old = serde_json::from_value::<FrameReport>(value).unwrap();
+    assert_eq!(old.gpu, None);
+    let written = serde_json::to_value(&old).unwrap();
+    assert!(written.get("gpu").is_none(), "{written}");
 }
