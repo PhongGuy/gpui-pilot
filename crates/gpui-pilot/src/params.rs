@@ -256,13 +256,13 @@ const MAX_IDLE_MS: u64 = 10_000;
 pub(crate) struct LaunchArgs {
     /// `headless` or `session`.
     pub mode: Mode,
-    /// Window width in logical pixels.
+    /// Window width in logical pixels, 64 to 8192.
     #[serde(default = "width")]
     pub width: f32,
-    /// Window height in logical pixels.
+    /// Window height in logical pixels, 64 to 8192.
     #[serde(default = "height")]
     pub height: f32,
-    /// Display scale factor.
+    /// Display scale factor, 0.5 to 4.
     #[serde(default = "scale")]
     pub scale: f32,
     /// Extra arguments for the app.

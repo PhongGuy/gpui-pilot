@@ -10,7 +10,8 @@ use gpui_pilot_protocol::{
     A11Y_FRAMES_VERSION, Answered, Appearance, COMPOSE_VERSION, ComposeEnd, DEFAULT_REFRESH_HZ,
     DRAG_BUTTON_VERSION, DROP_VERSION, ErrorCode, HOLD_VERSION, KEY_HOLD_VERSION, LaunchParams,
     MODIFIERS_VERSION, MouseButton, Outcome, PICK_FAIL_VERSION, PROTOCOL_VERSION, PickAnswer,
-    PilotError, REFRESH_RATES_HZ, RESIZE_VERSION, Reply, Request, Target, redacted,
+    PilotError, REFRESH_RATES_HZ, RESIZE_MAX, RESIZE_MIN, RESIZE_VERSION, Reply, Request, Target,
+    redacted,
 };
 use gpui_pilot_session::SessionError;
 use gpui_pilot_session::sandbox;
@@ -34,6 +35,10 @@ use crate::stage::Stage;
 pub(crate) const REPLY_MARGIN: Duration = Duration::from_secs(30);
 /// The longest launch settle; with the host's startup it stays inside the hello timeout.
 const MAX_LAUNCH_SETTLE_MS: u64 = 20_000;
+/// The display scales `launch` accepts.
+const LAUNCH_SCALE: std::ops::RangeInclusive<f32> = 0.5..=4.0;
+/// The longest window side `launch` accepts in device pixels, the headless render target limit.
+const MAX_DEVICE_SIDE: f32 = 8192.0;
 /// How long a host whose socket closed gets to report its exit status.
 const CRASH_WAIT: Duration = Duration::from_secs(2);
 /// Characters a headless `type` sends per request. Every key can cost the app a frame, so each
@@ -471,6 +476,35 @@ impl Driver {
                 ErrorCode::InvalidArgument,
                 format!("`settle_ms` is at most {MAX_LAUNCH_SETTLE_MS}"),
             ));
+        }
+        // The backends size outputs, CVT modes and node bounds from these, so only sane ones pass.
+        for (field, side) in [("width", args.width), ("height", args.height)] {
+            if !(RESIZE_MIN..=RESIZE_MAX).contains(&side) {
+                return Err(ToolError::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "`{field}` is logical pixels between {RESIZE_MIN} and {RESIZE_MAX}, not {side}"
+                    ),
+                )
+                .with("field", field));
+            }
+        }
+        // As `resize` refuses headless, since a side past the render target breaks every frame.
+        let device_side = args.width.max(args.height) * args.scale;
+        if !LAUNCH_SCALE.contains(&args.scale) || device_side > MAX_DEVICE_SIDE {
+            return Err(ToolError::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "`scale` is between {} and {} and keeps each side within {MAX_DEVICE_SIDE} \
+                     device pixels; {}x{} at scale {} does not",
+                    LAUNCH_SCALE.start(),
+                    LAUNCH_SCALE.end(),
+                    args.width,
+                    args.height,
+                    args.scale
+                ),
+            )
+            .with("field", "scale"));
         }
         // The backends derive periods and CVT modes from the rate, so only measured rates pass.
         if let Some(hz) = args.refresh_hz
@@ -1458,6 +1492,44 @@ mod tests {
         // At the cap the check passes and the missing config is what fails.
         assert_eq!(code(&mut driver, 20_000), ErrorCode::InvalidConfig);
         assert_eq!(code(&mut driver, 20_001), ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn launch_refuses_a_size_or_scale_out_of_range_before_the_config() {
+        let (mut driver, _root) = fixture(None);
+        let code = |driver: &mut Driver, width: f32, height: f32, scale: f32| {
+            let mut args = launch(json!({"mode": "session"}));
+            (args.width, args.height, args.scale) = (width, height, scale);
+            driver.launch(args).unwrap_err()
+        };
+        for (w, h, s) in [
+            (64.0, 8192.0, 0.5),
+            (1280.0, 800.0, 4.0),
+            (4096.0, 2048.0, 2.0),
+            (1280.0, 800.0, 1.0),
+        ] {
+            let error = code(&mut driver, w, h, s);
+            assert_ne!(error.code(), ErrorCode::InvalidArgument, "{w}x{h}@{s}");
+        }
+        for (w, h, s, field) in [
+            (63.0, 800.0, 1.0, "width"),
+            (1280.0, 8193.0, 1.0, "height"),
+            (f32::INFINITY, 800.0, 1.0, "width"),
+            (1280.0, f32::NAN, 1.0, "height"),
+            (4e9, 800.0, 1.0, "width"),
+            (1280.0, 800.0, 0.0, "scale"),
+            (1280.0, 800.0, 0.49, "scale"),
+            (1280.0, 800.0, 4.01, "scale"),
+            (1280.0, 800.0, f32::NAN, "scale"),
+            (1280.0, 800.0, f32::INFINITY, "scale"),
+            (1280.0, 800.0, 1e9, "scale"),
+            (8192.0, 800.0, 2.0, "scale"),
+            (1280.0, 4097.0, 2.0, "scale"),
+        ] {
+            let error = code(&mut driver, w, h, s);
+            assert_eq!(error.code(), ErrorCode::InvalidArgument, "{w}x{h}@{s}");
+            assert_eq!(error.details["field"], json!(field), "{w}x{h}@{s}");
+        }
     }
 
     #[test]
