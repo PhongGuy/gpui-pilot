@@ -330,7 +330,8 @@ pub fn parse_slow_phase(value: &str) -> Option<(SlowPhase, Duration)> {
     Some((phase, Duration::from_millis(ms.parse().ok()?)))
 }
 
-/// Whether `--quads`' quads are opaque or translucent (alpha below 1 takes the translucent pipeline).
+/// Whether `--quads`' quads are opaque or translucent (alpha below 1 takes the translucent
+/// pipeline).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuadFill {
     Opaque,
@@ -575,8 +576,8 @@ impl DemoView {
     /// Applies the `--list`, `--popover`, `--board`, `--board-autopan`, `--board-autopan-now`,
     /// `--context-menu`, `--compose` and `--secret` flags and the `--dir <path>`, `--fetch <url>`,
     /// `--board-shapes <n>`, `--render-delay-ms <n>`, `--late-paint-ms <n>`, `--ticker-ms <n>`,
-    /// `--ticker-heavy <n>`, `--notes-bytes <n>`, `--slow-phase <render|prepaint|paint:MS>`, `--quads <opaque|translucent:N>` and
-    /// `--cached-views <mode>` pairs from `args`; unknown args are ignored.
+    /// `--ticker-heavy <n>`, `--notes-bytes <n>`, `--slow-phase <render|prepaint|paint:MS>`,
+    /// `--quads <opaque|translucent:N>` and `--cached-views <mode>` pairs from `args`; unknown args are ignored.
     pub fn configure(&mut self, args: &[String]) {
         if args.iter().any(|arg| arg == "--list") {
             self.list = true;

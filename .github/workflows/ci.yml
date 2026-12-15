@@ -66,6 +66,9 @@ jobs:
       - run: cargo build -p gpui-pilot -p pilot-demo --bins --locked
       - run: cargo build -p gpui-pilot -p pilot-demo --bins --profile timing --locked
       - run: cargo test --workspace --locked --no-fail-fast
+      # GPU stats tests need the feature and one test thread: recording queries from several
+      # threads on one device faults some drivers.
+      - run: cargo test -p gpui-pilot-host --features gpu-stats --test gpu_stats --locked -- --test-threads=1
 
   # Audits every workflow for injection, credential and pinning mistakes.
   zizmor:

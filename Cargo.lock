@@ -2827,6 +2827,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "gpui-pilot-protocol",
+ "gpui-pre",
  "gpui-pre-wgpu",
  "image",
  "libc",

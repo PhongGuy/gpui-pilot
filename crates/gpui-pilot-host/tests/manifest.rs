@@ -54,3 +54,50 @@ fn consumer_facing_dependencies_are_not_pinned_exactly() {
         "exact requirements reach consumers: {exact:?}"
     );
 }
+
+fn strings(value: &toml::Value) -> Vec<&str> {
+    value
+        .as_array()
+        .expect("an array")
+        .iter()
+        .filter_map(toml::Value::as_str)
+        .collect()
+}
+
+#[test]
+fn gpu_stats_is_an_opt_in_feature_the_demo_forwards() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let host = table(&crates.join("gpui-pilot-host").join("Cargo.toml"));
+    let features = host["features"]
+        .as_table()
+        .expect("the host declares features");
+    assert!(
+        strings(&features["gpu-stats"]).contains(&"gpui-pre-wgpu/bench-support"),
+        "{features:?}"
+    );
+    assert!(
+        features
+            .get("default")
+            .is_none_or(|d| strings(d).is_empty()),
+        "measuring must stay opt-in: {features:?}"
+    );
+    let wgpu = &host["dependencies"]["gpui-pre-wgpu"];
+    assert_eq!(
+        wgpu.get("optional").and_then(toml::Value::as_bool),
+        Some(true)
+    );
+    assert!(
+        wgpu.get("features").is_none(),
+        "bench-support only through gpu-stats: {wgpu}"
+    );
+    let pre = &host["dependencies"]["gpui-pre"];
+    assert!(
+        strings(&pre["features"]).contains(&"bench-support"),
+        "{pre}"
+    );
+    let demo = table(&crates.join("pilot-demo").join("Cargo.toml"));
+    assert_eq!(
+        strings(&demo["features"]["gpu-stats"]),
+        ["gpui-pilot-host/gpu-stats"]
+    );
+}
