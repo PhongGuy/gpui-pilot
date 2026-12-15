@@ -2,10 +2,12 @@
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::io::Read;
+use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags, Timespec};
+use rustix::fs::OFlags;
 use wl_clipboard_rs::{copy, paste};
 
 use crate::SessionError;
@@ -75,6 +77,12 @@ fn offered_types() -> Result<HashSet<String>, SessionError> {
     }
 }
 
+/// Whether the session has data control. Lists the offer only, so a selection whose owner
+/// never serves it cannot turn the clipboard off.
+pub(crate) fn available() -> bool {
+    offered_types().is_ok()
+}
+
 /// The selection as text; empty, no seat or no text type is `None`.
 pub(crate) fn get_text() -> Result<Option<String>, SessionError> {
     check_env()?;
@@ -83,7 +91,7 @@ pub(crate) fn get_text() -> Result<Option<String>, SessionError> {
         paste::Seat::Unspecified,
         paste::MimeType::Text,
     );
-    let (mut pipe, _) = match got {
+    let (pipe, _) = match got {
         Ok(contents) => contents,
         Err(paste::Error::ClipboardEmpty | paste::Error::NoSeats | paste::Error::NoMimeType) => {
             return Ok(None);
@@ -95,10 +103,56 @@ pub(crate) fn get_text() -> Result<Option<String>, SessionError> {
             )));
         }
     };
-    let mut text = String::new();
-    pipe.read_to_string(&mut text)
-        .map_err(|e| SessionError::Internal(format!("reading the clipboard: {e}")))?;
-    Ok(Some(text))
+    read_pipe(pipe, CLIPBOARD_READ_TIMEOUT, CLIPBOARD_MAX_BYTES).map(Some)
+}
+
+/// How long the selection's owner has to send the whole text and close its end.
+const CLIPBOARD_READ_TIMEOUT: Duration = Duration::from_secs(2);
+/// The largest selection read; a longer one is refused, never cut.
+const CLIPBOARD_MAX_BYTES: usize = 1024 * 1024;
+
+/// Reads `pipe` to its end as UTF-8. `Timeout` when the writer has not closed within `timeout`,
+/// `Unsupported` past `cap` bytes, `Internal` on a read error or invalid UTF-8.
+fn read_pipe(pipe: impl AsFd, timeout: Duration, cap: usize) -> Result<String, SessionError> {
+    let failed =
+        |e: rustix::io::Errno| SessionError::Internal(format!("reading the clipboard: {e}"));
+    // Non-blocking, so a read after a spurious wake-up returns instead of outliving the deadline.
+    rustix::fs::fcntl_setfl(&pipe, OFlags::NONBLOCK).map_err(failed)?;
+    let deadline = Instant::now() + timeout;
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(SessionError::Timeout(format!(
+                "the clipboard's owner did not finish sending it within {} s",
+                timeout.as_secs_f64()
+            )));
+        }
+        let wait = Timespec {
+            tv_sec: left.as_secs() as _,
+            tv_nsec: left.subsec_nanos() as _,
+        };
+        let mut fds = [PollFd::new(&pipe, PollFlags::IN)];
+        let ready = rustix::io::retry_on_intr(|| rustix::event::poll(&mut fds, Some(&wait)))
+            .map_err(failed)?;
+        if ready == 0 {
+            continue;
+        }
+        match rustix::io::read(&pipe, &mut chunk) {
+            Ok(0) => break,
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => continue,
+            Err(e) => return Err(failed(e)),
+        }
+        if bytes.len() > cap {
+            return Err(SessionError::Unsupported(format!(
+                "the clipboard holds more than {cap} bytes of text, the most a session reads"
+            )));
+        }
+    }
+    String::from_utf8(bytes)
+        .map_err(|e| SessionError::Internal(format!("reading the clipboard: {e}")))
 }
 
 /// How long `set_text` waits for the compositor to offer the new selection.
@@ -217,6 +271,102 @@ mod tests {
         .unwrap_err();
         assert!(matches!(error, SessionError::Unsupported(_)), "{error}");
         assert_eq!(calls, 1);
+    }
+
+    /// Runs `read_pipe` off the test thread, so a blocked read fails the test instead of hanging it.
+    fn read_bounded(
+        pipe: std::io::PipeReader,
+        timeout: Duration,
+        cap: usize,
+    ) -> (Result<String, SessionError>, Duration) {
+        let (done, wait) = std::sync::mpsc::channel();
+        let started = Instant::now();
+        std::thread::spawn(move || done.send(read_pipe(pipe, timeout, cap)));
+        let result = wait
+            .recv_timeout(Duration::from_secs(5))
+            .expect("read_pipe blocked on the selection pipe");
+        (result, started.elapsed())
+    }
+
+    #[test]
+    fn text_then_a_closed_pipe_is_read_whole() {
+        use std::io::Write;
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer
+            .write_all("hej \u{e6}\u{f8}\u{e5}".as_bytes())
+            .unwrap();
+        drop(writer);
+        let (result, _) = read_bounded(reader, Duration::from_secs(1), 64);
+        assert_eq!(result.unwrap(), "hej \u{e6}\u{f8}\u{e5}");
+    }
+
+    #[test]
+    fn an_owner_that_never_closes_its_end_times_out() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let (result, elapsed) = read_bounded(reader, Duration::from_millis(150), 64);
+        drop(writer);
+        assert!(
+            elapsed >= Duration::from_millis(150) && elapsed < Duration::from_secs(1),
+            "{elapsed:?}"
+        );
+        match result.unwrap_err() {
+            SessionError::Timeout(message) => {
+                assert!(message.contains("did not finish sending"), "{message}")
+            }
+            other => panic!("not a timeout: {other}"),
+        }
+    }
+
+    #[test]
+    fn an_owner_dripping_bytes_cannot_stretch_the_deadline() {
+        use std::io::Write;
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let drip = std::thread::spawn(move || {
+            for _ in 0..150 {
+                if writer.write_all(b"x").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let (result, elapsed) = read_bounded(reader, Duration::from_millis(200), 1024);
+        assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+        let error = result.unwrap_err();
+        assert!(matches!(error, SessionError::Timeout(_)), "{error}");
+        drip.join().unwrap();
+    }
+
+    #[test]
+    fn a_selection_over_the_cap_is_refused_not_cut() {
+        use std::io::Write;
+        let cap = 1024;
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(&vec![b'a'; cap]).unwrap();
+        let (reader_over, mut writer_over) = std::io::pipe().unwrap();
+        writer_over.write_all(&vec![b'a'; cap + 1]).unwrap();
+        drop(writer);
+
+        let (at_cap, _) = read_bounded(reader, Duration::from_secs(1), cap);
+        assert_eq!(at_cap.unwrap().len(), cap);
+        // The writer stays open: the cap alone ends the read.
+        let (over, elapsed) = read_bounded(reader_over, Duration::from_secs(3), cap);
+        assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+        match over.unwrap_err() {
+            SessionError::Unsupported(message) => assert!(message.contains("1024"), "{message}"),
+            other => panic!("not unsupported: {other}"),
+        }
+        drop(writer_over);
+    }
+
+    #[test]
+    fn bytes_that_are_not_utf8_are_an_internal_error() {
+        use std::io::Write;
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(&[0xff, 0xfe]).unwrap();
+        drop(writer);
+        let (result, _) = read_bounded(reader, Duration::from_secs(1), 64);
+        let error = result.unwrap_err();
+        assert!(matches!(error, SessionError::Internal(_)), "{error}");
     }
 
     #[test]
