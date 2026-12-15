@@ -87,8 +87,8 @@ fn scrub_with(value: &mut Value, secrets: &[&str]) {
     }
 }
 
-/// `error` with every remembered text in its message, node names and values, and details
-/// replaced; codes, paths and nearest ids are left as they are.
+/// `error` with every remembered text in its message, node names, descriptions and values,
+/// and details replaced; codes, paths and nearest ids are left as they are.
 pub(crate) fn scrub_tool_error(mut error: ToolError, secrets: &[String]) -> ToolError {
     let kept = scrubbable(secrets);
     if kept.is_empty() {
@@ -97,7 +97,10 @@ pub(crate) fn scrub_tool_error(mut error: ToolError, secrets: &[String]) -> Tool
     let inner = &mut error.error;
     inner.message = scrub_text(&inner.message, &kept);
     for node in inner.matches.iter_mut().chain(inner.hit.as_mut()) {
-        for text in [&mut node.name, &mut node.value].into_iter().flatten() {
+        for text in [&mut node.name, &mut node.description, &mut node.value]
+            .into_iter()
+            .flatten()
+        {
             *text = scrub_text(text, &kept);
         }
     }
@@ -249,6 +252,24 @@ mod tests {
             scrubbed.error.nearest,
             vec![vec![Segment::Str("Element".into())]]
         );
+    }
+
+    #[test]
+    fn an_error_scrubs_descriptions_in_its_matches_and_hit() {
+        let mut node = gpui_pilot_protocol::Node::new(
+            vec![Segment::Str("shape-1".into())],
+            gpui_pilot_protocol::Rect::new(0.0, 0.0, 1.0, 1.0),
+            true,
+            0,
+        );
+        node.description = Some(format!("holds {SECRET}"));
+        let mut error = PilotError::new(ErrorCode::Ambiguous, "two shapes");
+        error.matches = vec![node.clone()];
+        error.hit = Some(node);
+        let scrubbed = scrub_tool_error(error.into(), &[SECRET.to_owned()]);
+        let expected = Some("holds <redacted 7 chars>".to_owned());
+        assert_eq!(scrubbed.error.matches[0].description, expected);
+        assert_eq!(scrubbed.error.hit.unwrap().description, expected);
     }
 
     #[test]

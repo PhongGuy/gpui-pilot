@@ -206,6 +206,24 @@ mod tests {
     }
 
     #[test]
+    fn a_run_of_shapes_with_distinct_descriptions_still_collapses() {
+        let mut reply = rows(0);
+        reply["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .extend((0..400).map(|i| {
+                json!({"path": ["window", "board", format!("shape-{i}")], "role": "Group",
+                   "name": format!("Shape {i}"), "description": format!("about shape {i}"),
+                   "bounds": {"x": 0, "y": i, "w": 10, "h": 10}, "visible": true, "depth": 2})
+            }));
+        shorten_tree(&mut reply, MAX);
+        let runs = reply["collapsed"].as_array().unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0]["count"], json!(400));
+        assert_eq!(runs[0]["parent"], json!(["window", "board"]));
+    }
+
+    #[test]
     fn every_node_left_in_nodes_keeps_the_node_shape() {
         let mut reply = rows(400);
         reply["nodes"].as_array_mut().unwrap().push(

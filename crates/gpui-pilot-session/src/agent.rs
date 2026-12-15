@@ -427,6 +427,10 @@ fn sandbox_stats() -> Vec<String> {
 
 /// Why a request failed: already a wire error, or a session failure still to be classified
 /// against whether the app lives.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a per-request error, built once and answered at once"
+)]
 enum Failure {
     Pilot(PilotError),
     Session(SessionError),

@@ -233,6 +233,22 @@ fn tree_lists_each_shape_under_the_board_with_its_state_and_logical_bounds() {
 }
 
 #[test]
+fn tree_reports_a_shapes_description_only_where_the_app_set_one() {
+    let nodes = with_demo(640., 400., 1.0, |mut h| async move {
+        open_board(&mut h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        tree_nodes(&pilot, &mut h).await
+    });
+    assert_eq!(
+        named(&nodes, "shape-2").description.as_deref(),
+        Some("The second card, with a longer text than its label")
+    );
+    for leaf in ["shape-1", "shape-3", "handle-2-se"] {
+        assert_eq!(named(&nodes, leaf).description, None, "{leaf}");
+    }
+}
+
+#[test]
 fn clicking_a_shape_by_id_toggles_its_selection() {
     let (outcome, chosen, listed) = with_demo(640., 400., 1.0, |mut h| async move {
         open_board(&mut h).await;
@@ -328,6 +344,27 @@ fn the_default_demo_lists_each_author_id_button_once() {
     ] {
         named(&nodes, name);
     }
+}
+
+#[test]
+fn a_kit_button_with_a_tooltip_reports_no_description() {
+    let (nodes, a11y) = with_demo(640., 400., 1.0, |mut h| async move {
+        first_frame(&h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let nodes = tree_nodes(&pilot, &mut h).await;
+        let window = h.pilot_window();
+        let tree = tree_of(&h, &window).await;
+        let a11y: Vec<String> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.description().map(str::to_owned))
+            .collect();
+        (nodes, a11y)
+    });
+    // The kit Button puts its tooltip in the description; without it this guard tests nothing.
+    assert!(a11y.iter().any(|d| d == "Count"), "{a11y:?}");
+    assert_eq!(named(&nodes, "count").description, None);
+    assert!(nodes.iter().all(|n| n.description.is_none()));
 }
 
 #[test]

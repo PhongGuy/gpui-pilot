@@ -34,6 +34,8 @@ pub struct Observed {
     pub path: Vec<ElementId>,
     pub role: Option<Role>,
     pub label: Option<String>,
+    /// Set only on authored canvas rows; element rows never carry one.
+    pub description: Option<String>,
     pub value: Option<String>,
     pub bounds: Bounds<Pixels>,
     pub visible: bool,
@@ -69,6 +71,7 @@ impl Observed {
             path,
             role: None,
             label: None,
+            description: None,
             value: None,
             bounds,
             visible: true,
@@ -118,6 +121,7 @@ pub fn observe(window: &Window) -> Vec<Observed> {
                 path: snapshot.path().to_vec(),
                 role: semantics.role(),
                 label: semantics.label().map(str::to_owned),
+                description: None,
                 value: semantics.value().map(str::to_owned),
                 bounds: snapshot.bounds(),
                 visible: snapshot.visible(),
@@ -723,6 +727,7 @@ fn node_of(observed: &Observed) -> Node {
     );
     node.role = observed.role.map(|role| format!("{role:?}"));
     node.name = observed.label.clone();
+    node.description = observed.description.clone();
     node.value = observed.value.clone();
     node.checked = observed.checked;
     node.selected = observed.selected;
