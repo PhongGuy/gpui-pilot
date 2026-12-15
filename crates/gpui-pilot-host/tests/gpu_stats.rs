@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use common::{Harness, first_frame, load, with_demo};
 use gpui_kit::{AppContext as _, GpuStatsUnsupported};
-use gpui_pilot_host::settle;
+use gpui_pilot_host::{Pilot, settle};
+use gpui_pilot_protocol::{FrameReport, Outcome, Reply, Request};
 use pilot_demo::{QUAD_H, QUAD_W, QuadFill, Quads};
 
 /// Device pixels one quad covers at scale 1.
@@ -166,4 +167,118 @@ fn fragments_count_device_pixels_at_the_launch_scale() {
         Strictness::Loose => assert!(f[0] < f[1], "{f:?}"),
         Strictness::Exact => assert_eq!(f[1], f[0] + 4 * AREA * 4, "{f:?}"),
     }
+}
+
+/// Records `redraws` lazy frames of `quads`, one refresh every 30 ms.
+async fn record_quads(h: &mut Harness, quads: Quads, redraws: usize) -> FrameReport {
+    show(h, quads).await;
+    let pilot = Pilot::new(h.platform.clone());
+    let started = pilot
+        .handle(
+            Request::FramesStart {
+                idle_ms: 100,
+                a11y: false,
+            },
+            &mut h.cx,
+        )
+        .await;
+    assert!(
+        matches!(started, Outcome::Ok(Reply::FramesStarted { .. })),
+        "{started:?}"
+    );
+    redraw(h, redraws, 30).await;
+    match pilot.handle(Request::FramesStop, &mut h.cx).await {
+        Outcome::Ok(Reply::Frames(report)) => report,
+        other => panic!("expected a frames reply: {other:?}"),
+    }
+}
+
+#[test]
+fn a_recording_carries_each_lazy_frames_fragments() {
+    let test = "a_recording_carries_each_lazy_frames_fragments";
+    let strictness = strictness(test);
+    let (measured, report) = with_demo(640., 400., 1.0, |mut h| async move {
+        first_frame(&h).await;
+        let measured = fragments_of(&mut h, translucent(8)).await;
+        (measured, record_quads(&mut h, translucent(8), 5).await)
+    });
+    let Some(expected) = measured else {
+        assert_eq!(
+            strictness,
+            Strictness::Loose,
+            "no pipeline statistics: {report:?}"
+        );
+        assert_eq!(report.gpu, None);
+        assert!(
+            report
+                .warnings
+                .contains(&"gpu_stats_unsupported".to_owned()),
+            "{:?}",
+            report.warnings
+        );
+        return;
+    };
+    let gpu = report.gpu.as_ref().expect("gpu");
+    let render = report.render.as_ref().expect("lazy frames");
+    assert_eq!(
+        gpu.fragments.count, render.count,
+        "every lazy frame is measured: {report:?}"
+    );
+    assert!(gpu.fragments.count >= 5, "{report:?}");
+    assert!(gpu.fragments.median > 0, "{gpu:?}");
+    if strictness == Strictness::Exact {
+        assert_eq!(
+            (gpu.fragments.median, gpu.fragments.max),
+            (expected, expected)
+        );
+    }
+    if let Some(time) = &gpu.time {
+        assert_eq!(time.count, gpu.fragments.count);
+        assert!(time.max_ms > 0.0, "{time:?}");
+    }
+    assert!(
+        !report.warnings.iter().any(|w| w.starts_with("gpu_stats")),
+        "{:?}",
+        report.warnings
+    );
+}
+
+#[test]
+fn twenty_translucent_layers_take_over_twice_the_gpu_time_of_one() {
+    let test = "twenty_translucent_layers_take_over_twice_the_gpu_time_of_one";
+    if load::timing_skipped(test) {
+        return;
+    }
+    let strictness = strictness(test);
+    // At scale 2 the window is 1280x800 device pixels, the fragment-count note's target;
+    // 100 quads cover it once and 2000 twenty times.
+    let (one, twenty) = with_demo(640., 400., 2.0, |mut h| async move {
+        first_frame(&h).await;
+        let one = record_quads(&mut h, translucent(100), 10).await;
+        let twenty = record_quads(&mut h, translucent(2000), 10).await;
+        (one, twenty)
+    });
+    let load = load::report();
+    let (Some(one_gpu), Some(twenty_gpu)) = (&one.gpu, &twenty.gpu) else {
+        assert_eq!(strictness, Strictness::Loose, "no gpu: {one:?} {twenty:?}");
+        return;
+    };
+    match strictness {
+        Strictness::Exact => assert_eq!(
+            twenty_gpu.fragments.median,
+            one_gpu.fragments.median + 1900 * AREA * 4,
+            "{one_gpu:?} {twenty_gpu:?}"
+        ),
+        Strictness::Loose => assert!(
+            twenty_gpu.fragments.median > one_gpu.fragments.median,
+            "{one_gpu:?} {twenty_gpu:?}"
+        ),
+    }
+    let (Some(one_time), Some(twenty_time)) = (&one_gpu.time, &twenty_gpu.time) else {
+        panic!("this adapter gave statistics but no timestamps: {one_gpu:?} {twenty_gpu:?}");
+    };
+    assert!(
+        twenty_time.median_ms > 2.0 * one_time.median_ms,
+        "one layer {one_time:?}, twenty {twenty_time:?}; {load}"
+    );
 }
