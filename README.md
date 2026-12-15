@@ -80,7 +80,7 @@ Releases are git tags with a semver version, for example `v0.12.0`. Each release
 ## Requirements
 
 - Linux. The host builds on GPUI's Linux platform, and the server uses Unix sockets and Linux namespaces. macOS and Windows are not supported.
-- Rust 1.100 or newer (the pinned toolchain).
+- Rust 1.100 or newer (the workspace `rust-version`).
 - A GPU that GPUI's wgpu renderer can use, plus the system libraries GPUI needs on Linux. Headless mode renders on the GPU even with no display.
 - An app on gpui-kit 0.13.0, the version the host pins (or an older host tag for an older gpui-kit; see above).
 - For session mode, also:
