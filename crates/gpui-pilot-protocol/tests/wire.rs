@@ -160,8 +160,12 @@ fn version_two_shapes_for_hover_wait_and_hit() {
 
 #[test]
 fn unknown_request_fields_are_rejected() {
-    let bad = json!({"op": "tree", "timeout_ms": 5, "within": null, "wait_for": null, "bogus": 1});
-    assert!(serde_json::from_value::<Request>(bad).is_err());
+    let mut body =
+        json!({"op": "tree", "timeout_ms": 5, "settle_ms": 0, "within": null, "wait_for": null});
+    assert!(serde_json::from_value::<Request>(body.clone()).is_ok());
+    body["bogus"] = json!(1);
+    let error = serde_json::from_value::<Request>(body).unwrap_err();
+    assert!(error.to_string().contains("bogus"), "{error}");
 }
 
 #[test]
