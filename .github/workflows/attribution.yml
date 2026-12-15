@@ -2,7 +2,7 @@
 # cannot see PR bodies or an outside contributor's commits. Install in a repo as
 # .github/workflows/attribution.yml, with config/git/hooks/_attribution-lib.sh copied to
 # .github/scripts/attribution-lib.sh. The library is read from the base branch, so a PR
-# cannot weaken the check that judges it.
+# cannot weaken it, but a PR that edits this workflow runs its own copy: review such edits.
 name: attribution
 
 on:
