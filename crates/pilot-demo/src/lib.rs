@@ -258,6 +258,10 @@ pub struct DemoView {
     /// as `OpenB` says; B shows a `dlg-b-mark` button. `None` is off.
     pub stacked_dialogs: Option<OpenB>,
     pub dlg_b_clicks: u32,
+    /// On `--select-in-dialog`, the window shows only a `sid-open` button opening a kit
+    /// Dialog that holds the plain-string `sid-select`, whose popup is deferred to the root.
+    pub select_in_dialog: bool,
+    pub dialog_select: Entity<SelectState<Vec<gpui_kit::SharedString>>>,
     ctx_focus: gpui_kit::FocusHandle,
     focus_ctx_pending: bool,
     /// On `--render-delay-ms <n>`, each render sleeps this long first, a slow app's frame.
@@ -520,6 +524,15 @@ impl DemoView {
             ctx_clicks: 0,
             stacked_dialogs: None,
             dlg_b_clicks: 0,
+            select_in_dialog: false,
+            dialog_select: cx.new(|cx| {
+                SelectState::new(
+                    vec!["red".into(), "green".into(), "blue".into()],
+                    None,
+                    window,
+                    cx,
+                )
+            }),
             ctx_focus: cx.focus_handle(),
             focus_ctx_pending: false,
             render_delay: None,
@@ -574,11 +587,11 @@ impl DemoView {
     }
 
     /// Applies the `--list`, `--popover`, `--board`, `--board-autopan`, `--board-autopan-now`,
-    /// `--context-menu`, `--compose` and `--secret` flags and the `--dir <path>`, `--fetch <url>`,
-    /// `--board-shapes <n>`, `--render-delay-ms <n>`, `--late-paint-ms <n>`, `--ticker-ms <n>`,
-    /// `--ticker-heavy <n>`, `--notes-bytes <n>`, `--slow-phase <render|prepaint|paint:MS>`,
-    /// `--quads <opaque|translucent:N>` and `--cached-views <mode>` pairs from `args`; unknown
-    /// args are ignored.
+    /// `--context-menu`, `--compose`, `--select-in-dialog` and `--secret` flags and the
+    /// `--dir <path>`, `--fetch <url>`, `--board-shapes <n>`, `--render-delay-ms <n>`,
+    /// `--late-paint-ms <n>`, `--ticker-ms <n>`, `--ticker-heavy <n>`, `--notes-bytes <n>`,
+    /// `--slow-phase <render|prepaint|paint:MS>`, `--quads <opaque|translucent:N>` and
+    /// `--cached-views <mode>` pairs from `args`; unknown args are ignored.
     pub fn configure(&mut self, args: &[String]) {
         if args.iter().any(|arg| arg == "--list") {
             self.list = true;
@@ -603,6 +616,9 @@ impl DemoView {
         }
         if args.iter().any(|arg| arg == "--compose") {
             self.compose = true;
+        }
+        if args.iter().any(|arg| arg == "--select-in-dialog") {
+            self.select_in_dialog = true;
         }
         if args.iter().any(|arg| arg == "--context-menu") {
             self.context_menu = true;
@@ -1284,6 +1300,9 @@ impl Render for DemoView {
         }
         if let Some(open) = self.stacked_dialogs {
             return self.stacked_dialogs_fixture(open, cx).into_any_element();
+        }
+        if self.select_in_dialog {
+            return self.select_in_dialog_fixture().into_any_element();
         }
         if self.board {
             return self.board_fixture(window, cx).into_any_element();
@@ -2133,6 +2152,29 @@ impl DemoView {
                 .label("Open A")
                 .on_click(move |_, window, cx| open_a(window, cx)),
         )
+    }
+
+    /// A kit Dialog holding a plain-string Select: the Select's rows are drawn over the
+    /// dialog although their popup is deferred outside it.
+    fn select_in_dialog_fixture(&self) -> impl IntoElement {
+        let state = self.dialog_select.clone();
+        v_flex()
+            .size_full()
+            .p(px(8.))
+            .child(
+                Button::new("sid-open")
+                    .label("Open")
+                    .on_click(move |_, window, cx| {
+                        let state = state.clone();
+                        window.open_dialog(cx, move |dialog, _, _| {
+                            dialog.title("Pick").w(px(320.)).child(
+                                div()
+                                    .w(px(140.))
+                                    .child(Select::new(&state).id("sid-select")),
+                            )
+                        });
+                    }),
+            )
     }
 
     /// A focused `ctx-focus` group before a `ctx-target` with a right-click kit context menu.

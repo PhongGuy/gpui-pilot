@@ -478,14 +478,20 @@ pub fn actionable(
 /// The overlay drawn over `target` among the elements under one point, if any.
 fn occluder<'a>(found: &[&'a Observed], target: &Observed) -> Option<&'a Observed> {
     // An overlay outside the target's own subtree takes the input when it is drawn above the
-    // overlay the target lives in: later by paint rank, or without ranks, smaller.
+    // target: later by paint rank. Without both ranks it must be drawn above the overlay the
+    // target lives in (later by rank, or smaller), and any overlay covers a target in none.
     let owner = smallest(overlays(found).filter(|o| inside(o, target)));
     let above = |o: &Observed, owner: &Observed| match (o.layer, owner.layer) {
         (Some(o), Some(owner)) => o.rank > owner.rank,
         _ => area(o) < area(owner),
     };
     uppermost(overlays(found).filter(|o| {
-        !inside(o, target) && !inside(target, o) && owner.is_none_or(|owner| above(o, owner))
+        !inside(o, target)
+            && !inside(target, o)
+            && match (o.layer, target.layer) {
+                (Some(o), Some(target)) => o.rank > target.rank,
+                _ => owner.is_none_or(|owner| above(o, owner)),
+            }
     }))
 }
 
@@ -1372,6 +1378,107 @@ mod tests {
         ];
         let row = actionable(&tie, &id_target(&["row"]), true).unwrap();
         assert_eq!(last(&row.hit), Some(&Segment::Str("label".into())));
+    }
+
+    /// Resolves `own` and returns the last segment of its hit, or the error code and hit.
+    fn outcome(seen: &[Observed], own: &str) -> Result<Segment, (ErrorCode, Option<Segment>)> {
+        match actionable(seen, &id_target(&[own]), true) {
+            Ok(a) => Ok(last(&a.hit).cloned().expect("a hit")),
+            Err(e) => Err((e.code, e.hit.as_ref().and_then(last).cloned())),
+        }
+    }
+
+    fn str_seg(text: &str) -> Segment {
+        Segment::Str(text.into())
+    }
+
+    #[test]
+    fn a_row_outside_any_overlay_ranked_above_a_dialog_is_not_occluded() {
+        // A plain Select's popup is deferred to the window root, so its rows carry no
+        // dialog prefix although they are drawn over the dialog that opened them.
+        let row = |rank| {
+            ranked(
+                with_role(
+                    sized(vec![name("list"), name("row")], 100., 100., 200., 30.),
+                    Role::ListItem,
+                ),
+                rank,
+            )
+        };
+        let layout = |rank| {
+            vec![
+                ranked(
+                    with_role(
+                        sized(vec![name("dialog")], 0., 0., 640., 400.),
+                        Role::Dialog,
+                    ),
+                    1,
+                ),
+                ranked(
+                    sized(vec![name("dialog"), name("pick")], 100., 60., 200., 30.),
+                    2,
+                ),
+                row(rank),
+            ]
+        };
+        assert_eq!(outcome(&layout(9), "row"), Ok(str_seg("row")));
+        // The same row ranked under the dialog is covered by it.
+        assert_eq!(
+            outcome(&layout(0), "row"),
+            Err((ErrorCode::Occluded, Some(str_seg("dialog"))))
+        );
+    }
+
+    #[test]
+    fn a_target_ranked_above_an_inline_alert_is_not_occluded() {
+        let layout = |alert: u32, row: u32| {
+            vec![
+                ranked(
+                    with_role(sized(vec![name("alert")], 0., 80., 640., 60.), Role::Alert),
+                    alert,
+                ),
+                ranked(
+                    sized(vec![name("list"), name("row")], 100., 100., 200., 30.),
+                    row,
+                ),
+            ]
+        };
+        assert_eq!(outcome(&layout(3, 9), "row"), Ok(str_seg("row")));
+        assert_eq!(
+            outcome(&layout(9, 3), "row"),
+            Err((ErrorCode::Occluded, Some(str_seg("alert"))))
+        );
+    }
+
+    #[test]
+    fn a_target_in_a_dialog_ranked_above_its_inline_alert_is_not_occluded() {
+        let layout = |alert: u32, field: u32| {
+            vec![
+                ranked(
+                    with_role(
+                        sized(vec![name("dialog")], 0., 0., 640., 400.),
+                        Role::Dialog,
+                    ),
+                    1,
+                ),
+                ranked(
+                    with_role(
+                        sized(vec![name("dialog"), name("alert")], 0., 80., 640., 60.),
+                        Role::Alert,
+                    ),
+                    alert,
+                ),
+                ranked(
+                    sized(vec![name("dialog"), name("field")], 100., 100., 200., 30.),
+                    field,
+                ),
+            ]
+        };
+        assert_eq!(outcome(&layout(2, 5), "field"), Ok(str_seg("field")));
+        assert_eq!(
+            outcome(&layout(6, 5), "field"),
+            Err((ErrorCode::Occluded, Some(str_seg("alert"))))
+        );
     }
 
     #[test]
