@@ -11,28 +11,83 @@ use gpui_pilot_protocol::{PromptInfo, PromptKind};
 use zbus::MatchRule;
 use zbus::blocking::{Connection, MessageIterator, fdo::MonitoringProxy};
 use zbus::message::Type;
-use zbus::zvariant::OwnedValue;
+use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
 use crate::SessionError;
 use crate::isolation::{Address, check, desktop_addresses};
 
-/// The calls and responses the watch records (spike §5).
-const RULES: [&str; 2] = [
+/// The calls and responses the watch records (spike §5), and the method returns that name each
+/// call's request object. A rule cannot select by reply serial, so every return is read and only
+/// one answering a recorded call is kept.
+const RULES: [&str; 3] = [
     "type='method_call',interface='org.freedesktop.portal.FileChooser'",
+    "type='method_return'",
     "type='signal',interface='org.freedesktop.portal.Request',member='Response'",
 ];
 
-/// What the monitor saw on the private bus, in order.
+/// What the monitor saw on the private bus, in order. A prompt's `request` is the object path
+/// from its method return, `None` until that arrives; a response carries its signal's path.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub enum PortalEvent {
-    Prompt(PromptInfo),
-    Response { code: u32, uris: Vec<String> },
+    Prompt {
+        prompt: PromptInfo,
+        request: Option<String>,
+    },
+    Response {
+        request: String,
+        code: u32,
+        uris: Vec<String>,
+    },
+}
+
+/// The events so far, and each recorded call's place in them by caller and serial.
+#[derive(Default)]
+struct Log {
+    events: Vec<PortalEvent>,
+    calls: HashMap<(String, u32), usize>,
+}
+
+impl Log {
+    /// Adds a monitored message: a call as a prompt, a return as its prompt's request path, a
+    /// signal as a response. A return to no recorded call and bodies that do not parse are dropped.
+    fn record(&mut self, message: &zbus::Message) {
+        let header = message.header();
+        match header.message_type() {
+            Type::MethodReturn => {
+                let (Some(caller), Some(serial)) = (header.destination(), header.reply_serial())
+                else {
+                    return;
+                };
+                let Some(&index) = self.calls.get(&(caller.to_string(), serial.get())) else {
+                    return;
+                };
+                let Ok((path,)) = message.body().deserialize::<(OwnedObjectPath,)>() else {
+                    return;
+                };
+                if let Some(PortalEvent::Prompt { request, .. }) = self.events.get_mut(index) {
+                    *request = Some(path.as_str().to_owned());
+                }
+            }
+            _ => {
+                let Some(event) = event_from(message) else {
+                    return;
+                };
+                if matches!(event, PortalEvent::Prompt { .. })
+                    && let Some(caller) = header.sender()
+                {
+                    let key = (caller.to_string(), header.primary().serial_num().get());
+                    self.calls.insert(key, self.events.len());
+                }
+                self.events.push(event);
+            }
+        }
+    }
 }
 
 /// A monitor connection on the private session bus and the events its thread has read.
 pub struct PortalWatch {
-    events: Arc<Mutex<Vec<PortalEvent>>>,
+    log: Arc<Mutex<Log>>,
 }
 
 impl PortalWatch {
@@ -45,9 +100,10 @@ impl PortalWatch {
 
     /// A copy of every event so far.
     pub fn events(&self) -> Vec<PortalEvent> {
-        self.events
+        self.log
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .events
             .clone()
     }
 }
@@ -66,20 +122,21 @@ fn start_guarded(desktop: &[Address]) -> Result<PortalWatch, SessionError> {
     MonitoringProxy::new(&connection)?
         .become_monitor(&rules, 0)
         .map_err(|e| SessionError::Internal(format!("BecomeMonitor: {e}")))?;
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let log = Arc::clone(&events);
+    let log = Arc::new(Mutex::new(Log::default()));
+    let writer = Arc::clone(&log);
     std::thread::spawn(move || {
         let _connection = connection;
         for message in messages.map_while(Result::ok) {
-            if let Some(event) = event_from(&message) {
-                log.lock().unwrap_or_else(|e| e.into_inner()).push(event);
-            }
+            writer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record(&message);
         }
     });
-    Ok(PortalWatch { events })
+    Ok(PortalWatch { log })
 }
 
-/// A monitored message as an event; bodies that do not parse are dropped.
+/// A monitored call or signal as an event; bodies that do not parse are dropped.
 fn event_from(message: &zbus::Message) -> Option<PortalEvent> {
     let header = message.header();
     match header.message_type() {
@@ -87,12 +144,17 @@ fn event_from(message: &zbus::Message) -> Option<PortalEvent> {
             let member = header.member()?;
             let (_, _, options): (String, String, HashMap<String, OwnedValue>) =
                 message.body().deserialize().ok()?;
-            prompt_from_call(member.as_str(), &options).map(PortalEvent::Prompt)
+            let prompt = prompt_from_call(member.as_str(), &options)?;
+            Some(PortalEvent::Prompt {
+                prompt,
+                request: None,
+            })
         }
         Type::Signal => {
+            let request = header.path()?.as_str();
             let (code, results): (u32, HashMap<String, OwnedValue>) =
                 message.body().deserialize().ok()?;
-            Some(response_from_signal(code, &results))
+            Some(response_from_signal(request, code, &results))
         }
         _ => None,
     }
@@ -128,27 +190,52 @@ pub fn prompt_from_call(member: &str, options: &HashMap<String, OwnedValue>) -> 
     Some(prompt)
 }
 
-/// A `Response` signal as an event; missing `uris` is empty.
-pub fn response_from_signal(code: u32, results: &HashMap<String, OwnedValue>) -> PortalEvent {
+/// A `Response` signal on the request object `request` as an event; missing `uris` is empty.
+pub fn response_from_signal(
+    request: &str,
+    code: u32,
+    results: &HashMap<String, OwnedValue>,
+) -> PortalEvent {
     let uris = results
         .get("uris")
         .and_then(|v| Vec::<String>::try_from(v.try_clone().ok()?).ok())
         .unwrap_or_default();
-    PortalEvent::Response { code, uris }
-}
-
-/// The last prompt with no response after it, and its index.
-pub fn pending(events: &[PortalEvent]) -> Option<(usize, PromptInfo)> {
-    match events.iter().enumerate().next_back()? {
-        (index, PortalEvent::Prompt(prompt)) => Some((index, prompt.clone())),
-        _ => None,
+    PortalEvent::Response {
+        request: request.to_owned(),
+        code,
+        uris,
     }
 }
 
-/// The first response after the prompt at `index`.
+/// The last prompt and its index, unless its own response has arrived.
+pub fn pending(events: &[PortalEvent]) -> Option<(usize, PromptInfo)> {
+    let index = events
+        .iter()
+        .rposition(|event| matches!(event, PortalEvent::Prompt { .. }))?;
+    let PortalEvent::Prompt { prompt, .. } = &events[index] else {
+        return None;
+    };
+    response_after(events, index)
+        .is_none()
+        .then(|| (index, prompt.clone()))
+}
+
+/// The first response on the request object of the prompt at `index`; a prompt whose method
+/// return has not been seen has none.
 pub fn response_after(events: &[PortalEvent], index: usize) -> Option<(u32, Vec<String>)> {
+    let Some(PortalEvent::Prompt {
+        request: Some(path),
+        ..
+    }) = events.get(index)
+    else {
+        return None;
+    };
     events.iter().skip(index + 1).find_map(|event| match event {
-        PortalEvent::Response { code, uris } => Some((*code, uris.clone())),
+        PortalEvent::Response {
+            request,
+            code,
+            uris,
+        } if request == path => Some((*code, uris.clone())),
         _ => None,
     })
 }
@@ -267,19 +354,22 @@ mod tests {
     #[test]
     fn responses_carry_their_code_and_uris() {
         let ok = response_from_signal(
+            "/r/1",
             0,
             &opts(vec![("uris", Value::from(vec!["file:///tmp/a%20b.txt"]))]),
         );
         assert_eq!(
             ok,
             PortalEvent::Response {
+                request: "/r/1".into(),
                 code: 0,
                 uris: vec!["file:///tmp/a%20b.txt".into()]
             }
         );
         assert_eq!(
-            response_from_signal(1, &opts(vec![])),
+            response_from_signal("/r/1", 1, &opts(vec![])),
             PortalEvent::Response {
+                request: "/r/1".into(),
                 code: 1,
                 uris: vec![]
             }
@@ -291,18 +381,120 @@ mod tests {
         let open = PromptInfo::new(PromptKind::Open, false);
         let save = PromptInfo::new(PromptKind::Save, false);
         let events = vec![
-            PortalEvent::Prompt(open),
+            PortalEvent::Prompt {
+                prompt: open,
+                request: Some("/r/1".into()),
+            },
             PortalEvent::Response {
+                request: "/r/1".into(),
                 code: 1,
                 uris: vec![],
             },
-            PortalEvent::Prompt(save.clone()),
+            PortalEvent::Prompt {
+                prompt: save.clone(),
+                request: Some("/r/2".into()),
+            },
         ];
         assert_eq!(pending(&[]), None);
         assert_eq!(pending(&events), Some((2, save)));
         assert_eq!(pending(&events[..2]), None);
         assert_eq!(response_after(&events, 0), Some((1, vec![])));
         assert_eq!(response_after(&events, 2), None);
+    }
+
+    const DESKTOP: &str = "/org/freedesktop/portal/desktop";
+
+    fn call(sender: &str, serial: u32, member: &str) -> zbus::Message {
+        zbus::Message::method_call(DESKTOP, member)
+            .unwrap()
+            .interface("org.freedesktop.portal.FileChooser")
+            .unwrap()
+            .sender(sender)
+            .unwrap()
+            .serial(serial.try_into().unwrap())
+            .build(&("", "Pick", opts(vec![])))
+            .unwrap()
+    }
+
+    fn reply(to: &zbus::Message, request: &str) -> zbus::Message {
+        zbus::Message::method_return(&to.header())
+            .unwrap()
+            .sender(":1.2")
+            .unwrap()
+            .build(&(zbus::zvariant::ObjectPath::try_from(request).unwrap(),))
+            .unwrap()
+    }
+
+    fn signal(request: &str, code: u32, uri: &str) -> zbus::Message {
+        zbus::Message::signal(request, "org.freedesktop.portal.Request", "Response")
+            .unwrap()
+            .sender(":1.2")
+            .unwrap()
+            .build(&(code, opts(vec![("uris", Value::from(vec![uri]))])))
+            .unwrap()
+    }
+
+    fn logged(messages: &[zbus::Message]) -> Vec<PortalEvent> {
+        let mut log = Log::default();
+        for message in messages {
+            log.record(message);
+        }
+        log.events
+    }
+
+    #[test]
+    fn crossed_responses_each_answer_their_own_request() {
+        let (a, b) = ("/request/1_5/a", "/request/1_5/b");
+        let open = call(":1.5", 7, "OpenFile");
+        let save = call(":1.5", 8, "SaveFile");
+        let events = logged(&[
+            open.clone(),
+            reply(&open, a),
+            save.clone(),
+            reply(&save, b),
+            signal(b, 0, "file:///b"),
+            signal(a, 1, "file:///a"),
+        ]);
+        assert_eq!(
+            pending(&events[..2]).map(|(i, p)| (i, p.kind)),
+            Some((1, PromptKind::Save))
+        );
+        assert_eq!(
+            response_after(&events, 0),
+            Some((1, vec!["file:///a".into()]))
+        );
+        assert_eq!(
+            response_after(&events, 1),
+            Some((0, vec!["file:///b".into()]))
+        );
+        assert_eq!(pending(&events), None);
+    }
+
+    #[test]
+    fn a_response_on_a_foreign_path_answers_no_prompt() {
+        let open = call(":1.5", 7, "OpenFile");
+        // A return to another caller with the same serial names no request of ours.
+        let other = call(":1.9", 7, "OpenFile");
+        let events = logged(&[
+            open.clone(),
+            reply(&other, "/request/1_9/x"),
+            reply(&open, "/request/1_5/a"),
+            signal("/request/1_9/x", 0, "file:///x"),
+            signal("/request/1_5/stale", 0, "file:///stale"),
+        ]);
+        assert_eq!(pending(&events).map(|(i, _)| i), Some(0));
+        assert_eq!(response_after(&events, 0), None);
+        let answered = logged(&[
+            open.clone(),
+            reply(&open, "/request/1_5/a"),
+            signal("/request/1_5/stale", 0, "file:///stale"),
+            signal("/request/1_5/a", 0, "file:///a"),
+        ]);
+        assert_eq!(
+            response_after(&answered, 0),
+            Some((0, vec!["file:///a".into()]))
+        );
+        assert_eq!(pending(&answered), None);
     }
 
     #[test]
