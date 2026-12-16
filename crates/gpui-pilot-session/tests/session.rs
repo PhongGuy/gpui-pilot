@@ -996,6 +996,77 @@ fn inner_long_paths() {
 }
 
 #[test]
+fn the_portal_dialog_takes_wildcard_names_literally_in_every_mode() {
+    outer("inner_wildcard_names", "wildcard names ok");
+}
+
+#[test]
+#[ignore = "runs inside the sandbox through the_portal_dialog_takes_wildcard_names_literally_in_every_mode"]
+fn inner_wildcard_names() {
+    if !inner() {
+        return;
+    }
+    use gpui_pilot_protocol::{Answered, PickAnswer};
+    use std::path::PathBuf;
+    // KDE reads `*`, `?` and `[...]` as a name filter; each name sits beside a decoy its glob
+    // would match, so a filtered or globbed answer shows up as the wrong path (#194).
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let folder = home.join("Glob *?[ab] Folder");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(home.join("Glob XYa Folder")).unwrap();
+    let input = folder.join("Name *?[ab].txt");
+    std::fs::write(&input, "fixture").unwrap();
+    std::fs::write(folder.join("Name XYa.txt"), "decoy").unwrap();
+    std::fs::write(folder.join("Saved XYa.txt"), "decoy").unwrap();
+    let bare = folder.join("*.txt");
+    std::fs::write(&bare, "bare").unwrap();
+    let mut session = Session::start(OUTPUT).unwrap();
+    let demo = Demo::spawn();
+    demo.wait_state("opened");
+    session
+        .wait_window(demo.pid(), Duration::from_secs(15))
+        .unwrap();
+    let nodes = settled_tree(&mut session, demo.pid(), |nodes| {
+        nodes.iter().any(|n| n.name.as_deref() == Some("Folder"))
+    });
+    let centre = |name: &str| {
+        let b = &nodes
+            .iter()
+            .find(|n| n.role.as_deref() == Some("Button") && n.name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("no button {name}"))
+            .bounds;
+        (b.x + b.w / 2., b.y + b.h / 2.)
+    };
+    let mut pick = |button: &str, path: &PathBuf, answered: Answered| {
+        session
+            .click(demo.pid(), centre(button), MouseButton::Left, 1, &[])
+            .unwrap();
+        let answer = PickAnswer::Paths(vec![path.clone()]);
+        let got = session
+            .answer_prompt(&answer, Duration::from_secs(10))
+            .unwrap_or_else(|e| panic!("{button} {path:?}: {e}"));
+        assert_eq!((got.answered, &got.paths), (answered, &vec![path.clone()]));
+    };
+    pick("Open", &input, Answered::Open);
+    demo.wait_state(&format!("clicks=0 name=\"\" opened={:?}", vec![&input]));
+    pick("Open", &bare, Answered::Open);
+    demo.wait_state(&format!("clicks=0 name=\"\" opened={:?}", vec![&bare]));
+    let target = folder.join("Saved *?[ab].txt");
+    pick("Save", &target, Answered::Save);
+    demo.wait_state(&format!(
+        "clicks=0 name=\"\" opened={:?} saved={target:?}",
+        vec![&bare]
+    ));
+    pick("Folder", &folder, Answered::Open);
+    demo.wait_state(&format!(
+        "clicks=0 name=\"\" opened={:?} saved={target:?}",
+        vec![&folder]
+    ));
+    session.check_isolation().unwrap();
+    println!("wildcard names ok");
+}
+
+#[test]
 fn the_clipboard_round_trips_and_pastes_what_the_keymap_lacks() {
     outer("inner_clipboard", "clipboard ok");
 }
