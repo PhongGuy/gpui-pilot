@@ -155,29 +155,18 @@ impl Pilot {
                 ),
             ));
         }
-        // An open composition ends on a pointer press, as the Wayland client unmarks before
-        // one; keys and untargeted text would land inside the preedit, so they are refused.
-        if self.composing.borrow().is_some() {
-            if matches!(
+        // Keys and untargeted text would land inside an open preedit, so they are refused; a
+        // pointer press ends it in `act`, once its target is resolved.
+        if self.composing.borrow().is_some()
+            && matches!(
                 request,
                 Request::Key { .. } | Request::Type { target: None, .. } | Request::Drop { .. }
-            ) {
-                return Err(PilotError::new(
-                    ErrorCode::InvalidArgument,
-                    COMPOSITION_OPEN,
-                ));
-            }
-            if matches!(
-                request,
-                Request::Click { .. }
-                    | Request::Drag { .. }
-                    | Request::Type {
-                        target: Some(_),
-                        ..
-                    }
-            ) {
-                self.end_for_press(&window);
-            }
+            )
+        {
+            return Err(PilotError::new(
+                ErrorCode::InvalidArgument,
+                COMPOSITION_OPEN,
+            ));
         }
         // A press or a key gives a deactivated window its keyboard focus back; nothing else does.
         if matches!(
@@ -753,7 +742,6 @@ impl Pilot {
         }
         self.reactivate(window);
         if let Some(target) = target {
-            self.end_for_press(window);
             let left = gpui_kit::MouseButton::Left;
             self.act(window, cx, target, timeout_ms, true, |window, cx, a| {
                 dispatch_events(
@@ -916,6 +904,7 @@ impl Pilot {
     /// runs `dispatch` in that same update and returns the actionable target. A point target
     /// or `timeout_ms == 0` acts on the first success; at the deadline an unstable success
     /// is acted on, and a retryable failure returns with `after N ms: ` before its message.
+    /// A press (`need_enabled`) ends an open composition just before its input, never earlier.
     async fn act(
         &self,
         window: &PilotWindow,
@@ -930,6 +919,9 @@ impl Pilot {
         let mut stable_since: Option<Rect> = None;
         loop {
             let expired = Instant::now() >= deadline;
+            // The unmark must run outside any update, so a press while composing leaves the
+            // forced frame's update undispatched and sends its input in the next one, no tick between.
+            let unmark = need_enabled && self.composing.borrow().is_some();
             // Rank, turn accessibility off and dispatch in the forced frame's update, so the
             // tree matches the snapshots and the input's frame runs inactive.
             let (result, acted) = observe_with_a11y(window, cx, |observed, window, cx| {
@@ -937,12 +929,20 @@ impl Pilot {
                 let ready = result.as_ref().is_ok_and(|a| {
                     once || expired || stable_since.as_ref() == Some(&a.node.bounds)
                 });
-                if let (true, Ok(a)) = (ready, &result) {
+                if let (true, false, Ok(a)) = (ready, unmark, &result) {
                     dispatch(window, cx, a);
                 }
                 Ok((result, ready))
             })?;
             match result {
+                Ok(a) if acted && unmark => {
+                    self.end_for_press(window);
+                    on_window(window, cx, |window, cx| {
+                        dispatch(window, cx, &a);
+                        Ok(())
+                    })?;
+                    return Ok(a);
+                }
                 Ok(a) if acted => return Ok(a),
                 Ok(a) => stable_since = Some(a.node.bounds),
                 Err(error) if !retryable(error.code) || once => return Err(error),
