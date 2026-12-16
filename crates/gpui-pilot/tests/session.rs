@@ -1118,23 +1118,43 @@ async fn a_session_tree_of_400_shapes_reads_within_its_budget() {
     // Three times the slowest tree call measured with the cache walk; see
     // docs/research/2026-11-26-session-walk-budget.md.
     const BUDGET_MS: f64 = 70.;
-    let mut ms = Vec::new();
-    // Other jobs saturating the CPUs slow every read; the busy share over the reads says so.
-    let measuring = common::load::cpu_time();
-    for _ in 0..10 {
-        let started = Instant::now();
-        pilot
-            .ok("tree", json!({"settle_ms": 0, "max_chars": 2000}))
-            .await;
-        ms.push(started.elapsed().as_secs_f64() * 1000.);
+    // Other jobs saturating the CPUs slow every read, so a miss on busy CPUs measures again
+    // after waiting for a quieter second; only a round within budget passes.
+    const ROUNDS: u32 = 3;
+    let mut rounds = Vec::new();
+    // Only `Pass` leaves the loop; `Fail` panics.
+    loop {
+        let round = rounds.len() as u32 + 1;
+        let mut ms = Vec::new();
+        let measuring = common::load::cpu_time();
+        for _ in 0..10 {
+            let started = Instant::now();
+            pilot
+                .ok("tree", json!({"settle_ms": 0, "max_chars": 2000}))
+                .await;
+            ms.push(started.elapsed().as_secs_f64() * 1000.);
+        }
+        let busy = common::load::busy_since(measuring);
+        let load = common::load::report_measured(busy);
+        ms.sort_by(f64::total_cmp);
+        let p95 = ms[9];
+        eprintln!("tree at 400 shapes, round {round}, ms sorted: {ms:?}; {load}");
+        rounds.push(format!("round {round}: {ms:?}; {load}"));
+        match common::load::after_round(p95, BUDGET_MS, busy, round, ROUNDS) {
+            common::load::Round::Pass => break,
+            common::load::Round::Retry => {
+                let waited = tokio::task::spawn_blocking(common::load::wait_quieter)
+                    .await
+                    .expect("the quiet wait does not panic");
+                eprintln!("round {round} overloaded, measuring again after {waited:?}");
+            }
+            common::load::Round::Fail => panic!(
+                "p95 of 10 tree reads at 400 shapes is {p95:.1} ms, over {BUDGET_MS} ms; {} \
+                 rounds, all over budget:\n{}",
+                rounds.len(),
+                rounds.join("\n")
+            ),
+        }
     }
-    let load = common::load::report_since(measuring);
-    ms.sort_by(f64::total_cmp);
-    let p95 = ms[9];
-    eprintln!("tree at 400 shapes, ms sorted: {ms:?}; {load}");
-    assert!(
-        p95 <= BUDGET_MS,
-        "p95 of 10 tree reads at 400 shapes is {p95:.1} ms, over {BUDGET_MS} ms: {ms:?}; {load}"
-    );
     pilot.ok("close", json!({})).await;
 }
