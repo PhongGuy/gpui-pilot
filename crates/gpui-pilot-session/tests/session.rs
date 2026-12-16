@@ -53,21 +53,31 @@ fn inner_places_and_captures() {
     );
     session.check_isolation().unwrap();
 
-    let shot = session.capture().unwrap();
+    // KWin fades and scales a new window in over the black desktop, so a capture taken during
+    // that animation reads the demo dimmed; poll until its blank area is light, for up to 3 s.
+    let inside = |shot: &gpui_pilot_session::Capture| {
+        shot.pixel(
+            ((100. + 450.) * 1.5) as u32,
+            ((placed.client.y + 450.) * 1.5) as u32,
+        )
+    };
+    let light = |pixel: [u8; 4]| pixel[..3].iter().all(|c| *c > 200);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let shot = loop {
+        let shot = session.capture().unwrap();
+        if light(inside(&shot)) || Instant::now() >= deadline {
+            break shot;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
     assert_eq!((shot.width, shot.height, shot.scale), (1920, 1200, 1.5));
     assert_eq!(
         shot.pixel(30, 30)[..3],
         [0, 0, 0],
         "the bare desktop is black"
     );
-    let inside = shot.pixel(
-        ((100. + 450.) * 1.5) as u32,
-        ((placed.client.y + 450.) * 1.5) as u32,
-    );
-    assert!(
-        inside[..3].iter().all(|c| *c > 200),
-        "the demo's blank area is light: {inside:?}"
-    );
+    let blank = inside(&shot);
+    assert!(light(blank), "the demo's blank area is light: {blank:?}");
     let client = shot.crop(&placed.client);
     assert_eq!(
         (client.width, client.height),
