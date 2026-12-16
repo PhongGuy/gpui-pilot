@@ -1,7 +1,7 @@
 //! The libei sender connection to KWin's EIS: the handshake, binding the seat, and emulating
 //! pointer, button, scroll and key events on the devices KWin resumes.
 
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,11 @@ use crate::keymap::{Chord, Keymap};
 const READY_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long each frame is pumped after its flush, so KWin keeps pace with the events.
 const FRAME_PUMP: Duration = Duration::from_millis(10);
+/// How long a key chord's one frame is pumped: twice the fastest pace KWin and the app still
+/// delivered exactly (see the session typing speed research note).
+const KEY_PUMP: Duration = Duration::from_millis(2);
+/// How long a flush may wait for KWin to drain a full socket before it fails.
+const FLUSH_LIMIT: Duration = Duration::from_secs(2);
 /// The RemoteDesktop device types KWin may grant: keyboard, pointer and touch.
 const ALL_DEVICE_TYPES: i32 = 7;
 
@@ -134,7 +139,8 @@ impl Eis {
         self.pump(Duration::ZERO)
     }
 
-    /// Presses the chord's modifiers, taps its key, then releases the modifiers in reverse.
+    /// Presses the chord's modifiers, taps its key, then releases the modifiers in reverse, all
+    /// in one frame: KWin delivers the events in order, so typing costs `KEY_PUMP` a key.
     pub(crate) fn chord(&mut self, chord: &Chord) -> Result<(), SessionError> {
         let device = self.device(DeviceCapability::Keyboard)?;
         let keyboard = interface::<ei::Keyboard>(&device)?;
@@ -142,12 +148,11 @@ impl Eis {
             keyboard.key(m, KeyState::Press);
         }
         keyboard.key(chord.key, KeyState::Press);
-        self.frame(&device)?;
         keyboard.key(chord.key, KeyState::Released);
         for &m in chord.mods.iter().rev() {
             keyboard.key(m, KeyState::Released);
         }
-        self.frame(&device)
+        self.frame_pumped(&device, KEY_PUMP)
     }
 
     /// Presses every evdev key in `codes` in one keyboard frame and leaves them held.
@@ -202,16 +207,24 @@ impl Eis {
 
     /// Ends the device's frame, sends it and gives KWin 10 ms to answer.
     fn frame(&mut self, device: &reis::event::Device) -> Result<(), SessionError> {
+        self.frame_pumped(device, FRAME_PUMP)
+    }
+
+    /// Ends the device's frame, sends it and pumps KWin's answers for `pump`.
+    fn frame_pumped(
+        &mut self,
+        device: &reis::event::Device,
+        pump: Duration,
+    ) -> Result<(), SessionError> {
         device
             .device()
             .frame(self.conv.connection().serial(), now_micros());
         self.flush()?;
-        self.pump(FRAME_PUMP)
+        self.pump(pump)
     }
 
     fn flush(&self) -> Result<(), SessionError> {
-        self.ctx
-            .flush()
+        flush_within(&self.ctx, || self.ctx.flush(), FLUSH_LIMIT)
             .map_err(|e| SessionError::Internal(format!("EIS flush: {e}")))
     }
 
@@ -285,6 +298,36 @@ impl Eis {
     }
 }
 
+/// Runs `flush` until it has sent everything. The writer keeps what a full socket refused, so
+/// on `EAGAIN` this waits for `socket` to take more and retries, failing once `limit` passes.
+fn flush_within(
+    socket: impl AsFd,
+    mut flush: impl FnMut() -> rustix::io::Result<()>,
+    limit: Duration,
+) -> rustix::io::Result<()> {
+    let deadline = Instant::now() + limit;
+    loop {
+        match flush() {
+            Err(rustix::io::Errno::AGAIN) => {}
+            done => return done,
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(rustix::io::Errno::AGAIN);
+        }
+        let timeout = Timespec {
+            tv_sec: left.as_secs() as _,
+            tv_nsec: left.subsec_nanos() as _,
+        };
+        // An interrupted poll loops back, so the deadline is recomputed.
+        let mut fds = [PollFd::new(&socket, PollFlags::OUT)];
+        match rustix::event::poll(&mut fds, Some(&timeout)) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 fn interface<T: ei::Interface>(device: &reis::event::Device) -> Result<T, SessionError> {
     device.interface::<T>().ok_or_else(|| {
         SessionError::Internal(format!("the EIS device lacks the {} interface", T::NAME))
@@ -330,5 +373,44 @@ mod tests {
             "a nonzero scroll is never rounded away"
         );
         assert_eq!(wheel_units(-0.01), -1);
+    }
+
+    /// A writer over `socket` that keeps what a full socket refuses, as reis's does.
+    fn buffered(socket: &UnixStream, mut left: usize) -> impl FnMut() -> rustix::io::Result<()> {
+        let chunk = vec![0u8; 64 * 1024];
+        move || {
+            while left > 0 {
+                left -= rustix::io::write(socket, &chunk[..left.min(chunk.len())])?;
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_flush_into_a_full_socket_waits_for_the_reader_to_drain_it() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            std::io::copy(&mut &theirs, &mut std::io::sink()).unwrap()
+        });
+        let sent = 8 * 1024 * 1024;
+        flush_within(&ours, buffered(&ours, sent), Duration::from_secs(10)).unwrap();
+        drop(ours);
+        assert_eq!(reader.join().unwrap(), sent as u64);
+    }
+
+    #[test]
+    fn a_flush_nobody_drains_fails_once_its_limit_passes() {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        let started = Instant::now();
+        let flushed = flush_within(
+            &ours,
+            buffered(&ours, 8 * 1024 * 1024),
+            Duration::from_millis(50),
+        );
+        assert_eq!(flushed, Err(rustix::io::Errno::AGAIN));
+        assert!(started.elapsed() >= Duration::from_millis(50));
     }
 }

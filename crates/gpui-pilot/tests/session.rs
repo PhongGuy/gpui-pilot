@@ -453,6 +453,45 @@ async fn a_long_session_type_answers_and_types_every_character() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_session_type_of_shifted_text_lands_exactly_and_fast() {
+    const TEST: &str = "a_session_type_of_shifted_text_lands_exactly_and_fast";
+    if !session_tests(Network::None) || common::load::timing_skipped(TEST) {
+        return;
+    }
+    let demo = timing_windowed();
+    require_timing_bins(&[&demo]);
+    let config = format!("[session]\nbinary = \"{}\"\n", demo.display());
+    let pilot = Pilot::start(Some(&config)).await;
+    pilot.ok("launch", notes_launch()).await;
+    pilot
+        .ok("click", json!({"target": {"id": ["notes"]}}))
+        .await;
+    // A scrambled mix of plain, shifted and AltGr keys, so a dropped, doubled, reordered or
+    // wrongly cased key changes the copy.
+    let keys: Vec<char> = "abcXYZ019 !@#$%&*()_+{}:<>?-=[];,./é".chars().collect();
+    let text: String = (0..400usize)
+        .map(|i| keys[(i * 7 + i / keys.len()) % keys.len()])
+        .collect();
+    let started = Instant::now();
+    pilot
+        .ok(
+            "type",
+            json!({"text": text, "timeout_ms": 0, "settle_ms": 0}),
+        )
+        .await;
+    let copied = copied_notes(&pilot).await;
+    let elapsed = started.elapsed();
+    assert_eq!(copied, json!(text));
+    // At 20 ms a key, 400 take 8 s; the bound leaves the app room under load.
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "400 typed characters took {elapsed:?} to reach the app; {}",
+        common::load::report()
+    );
+    pilot.ok("close", json!({})).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn keep_data_restarts_the_session_on_the_same_home() {
     if !session_tests(Network::None) {
         return;
