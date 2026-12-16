@@ -1080,6 +1080,8 @@ async fn a_session_tree_of_400_shapes_reads_within_its_budget() {
     // docs/research/2026-11-26-session-walk-budget.md.
     const BUDGET_MS: f64 = 70.;
     let mut ms = Vec::new();
+    // Other jobs saturating the CPUs slow every read; the busy share over the reads says so.
+    let measuring = common::load::cpu_time();
     for _ in 0..10 {
         let started = Instant::now();
         pilot
@@ -1087,13 +1089,13 @@ async fn a_session_tree_of_400_shapes_reads_within_its_budget() {
             .await;
         ms.push(started.elapsed().as_secs_f64() * 1000.);
     }
+    let load = common::load::report_since(measuring);
     ms.sort_by(f64::total_cmp);
     let p95 = ms[9];
-    eprintln!("tree at 400 shapes, ms sorted: {ms:?}");
+    eprintln!("tree at 400 shapes, ms sorted: {ms:?}; {load}");
     assert!(
         p95 <= BUDGET_MS,
-        "p95 of 10 tree reads at 400 shapes is {p95:.1} ms, over {BUDGET_MS} ms: {ms:?}; {}",
-        common::load::report()
+        "p95 of 10 tree reads at 400 shapes is {p95:.1} ms, over {BUDGET_MS} ms: {ms:?}; {load}"
     );
     pilot.ok("close", json!({})).await;
 }
