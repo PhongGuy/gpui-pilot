@@ -404,12 +404,18 @@ pub fn actionable(
         Found::Point(at) => {
             let (x, y) = (f32::from(at.x), f32::from(at.y));
             let found = candidates(observed, x, y);
+            // The hit stays in the overlay drawn last, unless an element outside it is ranked
+            // after it; without both ranks nothing outside competes.
             let top = uppermost(overlays(&found));
+            let above = |o: &Observed, t: &Observed| match (o.layer, t.layer) {
+                (Some(o), Some(t)) => o.rank > t.rank,
+                _ => false,
+            };
             let hit = topmost(
                 found
                     .iter()
                     .copied()
-                    .filter(|o| top.is_none_or(|t| inside(t, o))),
+                    .filter(|o| top.is_none_or(|t| inside(t, o) || above(o, t))),
             )
             .map_or_else(
                 || Node::new(vec![], Rect::new(x, y, 0.0, 0.0), true, 0),
@@ -1490,6 +1496,114 @@ mod tests {
             outcome(&layout(6, 5), "field"),
             Err((ErrorCode::Occluded, Some(str_seg("alert"))))
         );
+    }
+
+    /// The last segment of the hit a point at `(x, y)` reports.
+    fn point_hit(seen: &[Observed], x: f32, y: f32) -> Option<Segment> {
+        let hit = actionable(seen, &Target::Point { x, y }, true).unwrap();
+        last(&hit.hit).cloned()
+    }
+
+    #[test]
+    fn a_point_hits_a_row_outside_a_dialog_only_when_ranked_above_it() {
+        let layout = |row: Option<u32>| {
+            let listed = sized(vec![name("list"), name("row")], 100., 100., 200., 30.);
+            vec![
+                ranked(
+                    with_role(
+                        sized(vec![name("dialog")], 0., 0., 640., 400.),
+                        Role::Dialog,
+                    ),
+                    1,
+                ),
+                ranked(
+                    sized(vec![name("dialog"), name("body")], 0., 0., 640., 400.),
+                    2,
+                ),
+                match row {
+                    Some(rank) => ranked(listed, rank),
+                    None => listed,
+                },
+            ]
+        };
+        assert_eq!(
+            point_hit(&layout(Some(9)), 150., 110.),
+            Some(str_seg("row"))
+        );
+        // Ranked under the dialog, or without a rank, the row stays covered by it.
+        assert_eq!(
+            point_hit(&layout(Some(0)), 150., 110.),
+            Some(str_seg("body"))
+        );
+        assert_eq!(point_hit(&layout(None), 150., 110.), Some(str_seg("body")));
+    }
+
+    #[test]
+    fn a_point_hits_a_dropdown_row_ranked_above_an_inline_alert() {
+        let layout = |alert: u32, row: u32| {
+            vec![
+                ranked(
+                    with_role(sized(vec![name("alert")], 0., 80., 640., 60.), Role::Alert),
+                    alert,
+                ),
+                ranked(
+                    sized(vec![name("alert"), name("text")], 10., 90., 400., 20.),
+                    alert + 1,
+                ),
+                ranked(
+                    sized(vec![name("menu"), name("row")], 100., 100., 200., 30.),
+                    row,
+                ),
+            ]
+        };
+        assert_eq!(point_hit(&layout(3, 9), 150., 105.), Some(str_seg("row")));
+        assert_eq!(point_hit(&layout(5, 4), 150., 105.), Some(str_seg("text")));
+    }
+
+    #[test]
+    fn a_point_without_ranks_stays_in_the_top_overlay() {
+        let seen = vec![
+            with_role(sized(vec![name("alert")], 0., 80., 640., 60.), Role::Alert),
+            sized(vec![name("alert"), name("text")], 10., 90., 400., 20.),
+            sized(
+                vec![name("a"), name("b"), name("menu"), name("row")],
+                100.,
+                100.,
+                200.,
+                30.,
+            ),
+        ];
+        assert_eq!(point_hit(&seen, 150., 105.), Some(str_seg("text")));
+        // A ranked outsider does not compete with an unranked top overlay.
+        let mut seen = seen;
+        seen[2] = ranked(seen[2].clone(), 9);
+        assert_eq!(point_hit(&seen, 150., 105.), Some(str_seg("text")));
+    }
+
+    #[test]
+    fn a_point_outsider_ranked_level_with_the_top_overlay_stays_out() {
+        // A deeper path would win the tie in `topmost`; only a later rank lets it compete.
+        let seen = vec![
+            ranked(
+                with_role(sized(vec![name("alert")], 0., 80., 640., 60.), Role::Alert),
+                4,
+            ),
+            ranked(
+                sized(vec![name("alert"), name("text")], 10., 90., 400., 20.),
+                4,
+            ),
+            ranked(
+                sized(
+                    vec![name("a"), name("b"), name("menu"), name("row")],
+                    100.,
+                    100.,
+                    200.,
+                    30.,
+                ),
+                4,
+            ),
+        ];
+        assert_eq!(point_hit(&seen, 150., 105.), Some(str_seg("text")));
     }
 
     #[test]
