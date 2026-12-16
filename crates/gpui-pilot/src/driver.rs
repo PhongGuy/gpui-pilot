@@ -23,7 +23,7 @@ use crate::config::{BindFrom, Checked, Config, Mode, arg_binds, pin_bind};
 use crate::error::ToolError;
 use crate::launch::{
     Host, LaunchDir, Timeouts, app_env, exe_was_replaced, log_tail, private_file, read_span,
-    run_build, session_command, spawn_host, start_host,
+    run_build, session_command, spawn_host, start_host, with_in_the_way,
 };
 use crate::params::{
     CloseArgs, ComposeArgs, LaunchArgs, Network, ScreenshotArgs, TypeArgs, absolute, structured,
@@ -708,7 +708,8 @@ impl Driver {
             params.appearance = args.appearance.map(Appearance::from).unwrap_or_default();
             if args.mode == Mode::Session {
                 let failed = |what: &str, e: std::io::Error| {
-                    ToolError::new(ErrorCode::LaunchFailed, format!("{what}: {e}"))
+                    let error = ToolError::new(ErrorCode::LaunchFailed, format!("{what}: {e}"));
+                    with_in_the_way(error, &e)
                 };
                 let exe =
                     std::env::current_exe().map_err(|e| failed("cannot find the server", e))?;
@@ -1073,8 +1074,12 @@ impl Driver {
             .dir
             .path()
             .join(format!("shot-{}.png", running.shots));
-        let file = private_file(&path)
-            .map_err(|e| internal(format!("cannot create {}: {e}", path.display())))?;
+        let file = private_file(&path).map_err(|e| {
+            with_in_the_way(
+                internal(format!("cannot create {}: {e}", path.display())),
+                &e,
+            )
+        })?;
         let request = Request::Screenshot {
             target: args.target.map(Target::from),
             path: path.clone(),
@@ -1786,6 +1791,34 @@ mod tests {
             path.is_dir(),
             "a launch that fails before starting keeps the kept dir"
         );
+    }
+
+    #[test]
+    fn a_directory_planted_at_the_kept_host_log_refuses_the_relaunch_by_name() {
+        let (mut driver, _root) = fixture(Some("[headless]\nbinary = \"/usr/bin/true\"\n"));
+        let path = hold(&mut driver, "/usr/bin/true", &[], Mode::Headless);
+        driver.close(true).unwrap();
+        let planted = path.join("host.log");
+        let _ = std::fs::remove_file(&planted);
+        std::fs::create_dir(&planted).unwrap();
+        std::fs::write(planted.join("theirs"), "kept").unwrap();
+        let error = driver
+            .launch(launch(
+                json!({"mode": "headless", "keep_data": true, "build": false}),
+            ))
+            .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::LaunchFailed);
+        assert_eq!(error.details["in_the_way"], json!(planted), "{error:?}");
+        assert!(
+            error.error.message.contains("keep_data"),
+            "{}",
+            error.error.message
+        );
+        assert_eq!(
+            std::fs::read_to_string(planted.join("theirs")).unwrap(),
+            "kept"
+        );
+        assert!(path.is_dir(), "the refused relaunch keeps the kept dir");
     }
 
     #[test]

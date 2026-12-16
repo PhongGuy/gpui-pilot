@@ -490,18 +490,61 @@ impl Sandbox {
 
 /// Creates `path` afresh as an empty 0600 file for writing. A kept dir is the app's to rewrite,
 /// so whatever holds the name (a link, FIFO or file) is unlinked first, never opened; a name
-/// that reappears before the exclusive create is an error.
+/// that reappears before the exclusive create is an error, and a directory is `InTheWay`.
 fn private_file(path: &Path) -> std::io::Result<File> {
-    match std::fs::remove_file(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
+    clear_name(path)?;
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .custom_flags(OFlags::NOFOLLOW.bits() as i32)
         .open(path)
+}
+
+/// A directory found at a private file's name. It is refused, never removed: the app put it
+/// there, and the server deletes nothing below a name the app controls.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct InTheWay {
+    pub path: PathBuf,
+}
+
+impl std::fmt::Display for InTheWay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} is a directory where gpui-pilot writes a private file; \
+             launch without keep_data for a fresh directory",
+            self.path.display()
+        )
+    }
+}
+
+impl std::error::Error for InTheWay {}
+
+/// Unlinks whatever holds `path` so a private file can be created there; a missing name is
+/// fine. A directory is `InTheWay` (kind `IsADirectory`), told apart by `lstat` after the
+/// unlink fails, since Linux answers EISDIR and POSIX allows EPERM.
+pub fn clear_name(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => Err(std::io::Error::new(
+                std::io::ErrorKind::IsADirectory,
+                InTheWay {
+                    path: path.to_path_buf(),
+                },
+            )),
+            _ => Err(error),
+        },
+        Ok(()) => Ok(()),
+    }
+}
+
+/// The directory named by an `InTheWay` error from `clear_name`, if `error` is one.
+pub fn in_the_way(error: &std::io::Error) -> Option<&Path> {
+    let in_the_way = error.get_ref()?.downcast_ref::<InTheWay>()?;
+    Some(&in_the_way.path)
 }
 
 /// The PATH the sandboxed command runs with: pasta, bwrap and the session tools are found
@@ -989,6 +1032,27 @@ mod tests {
             std::fs::read_to_string(&keymap)
                 .unwrap()
                 .contains("altgr-intl")
+        );
+    }
+
+    #[test]
+    fn prepare_refuses_a_directory_planted_in_a_kept_home_by_name() {
+        let dir = tempfile::Builder::new()
+            .prefix("gp-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let s = Sandbox::new(dir.path(), Output::new(1280, 800, 1.5));
+        s.prepare().unwrap();
+        let keymap = s.home().join(".config/kxkbrc");
+        std::fs::remove_file(&keymap).unwrap();
+        std::fs::create_dir(&keymap).unwrap();
+        std::fs::write(keymap.join("theirs"), "kept").unwrap();
+        let error = s.prepare().unwrap_err();
+        assert_eq!(in_the_way(&error), Some(keymap.as_path()), "{error}");
+        assert!(error.to_string().contains("keep_data"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(keymap.join("theirs")).unwrap(),
+            "kept"
         );
     }
 

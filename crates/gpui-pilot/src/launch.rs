@@ -152,12 +152,9 @@ impl Drop for Owned {
 
 /// Creates `path` afresh as an empty 0600 file, open for reading and writing. The app can plant
 /// a link, FIFO or file at the name, so whatever holds it is unlinked first, never opened; a name
-/// that reappears before the exclusive create is an error.
+/// that reappears before the exclusive create is an error, and a directory is `InTheWay`.
 pub(crate) fn private_file(path: &Path) -> std::io::Result<File> {
-    match std::fs::remove_file(path) {
-        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
+    sandbox::clear_name(path)?;
     OpenOptions::new()
         .read(true)
         .write(true)
@@ -165,6 +162,14 @@ pub(crate) fn private_file(path: &Path) -> std::io::Result<File> {
         .mode(0o600)
         .custom_flags(OFlags::NOFOLLOW.bits() as i32)
         .open(path)
+}
+
+/// Adds the `in_the_way` detail when `cause` is a directory refused by `private_file`.
+pub(crate) fn with_in_the_way(error: ToolError, cause: &std::io::Error) -> ToolError {
+    match sandbox::in_the_way(cause) {
+        Some(path) => error.with("in_the_way", path),
+        None => error,
+    }
 }
 
 /// Up to `len` bytes of `file` from `offset`, fewer at its end. Positioned reads leave the
@@ -750,9 +755,12 @@ pub(crate) fn start_host(
     let listener = UnixListener::bind(dir.socket())
         .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
         .map_err(|e| failed(format!("cannot listen on {}: {e}", dir.socket().display())))?;
-    let log = dir
-        .create_log()
-        .map_err(|e| failed(format!("cannot create {}: {e}", dir.log().display())))?;
+    let log = dir.create_log().map_err(|e| {
+        with_in_the_way(
+            failed(format!("cannot create {}: {e}", dir.log().display())),
+            &e,
+        )
+    })?;
     let log_err = log
         .try_clone()
         .map_err(|e| failed(format!("cannot share {}: {e}", dir.log().display())))?;
@@ -1221,6 +1229,24 @@ pub(crate) mod tests {
             std::fs::read_to_string(&file).unwrap(),
             "ours",
             "never followed"
+        );
+    }
+
+    #[test]
+    fn a_planted_directory_is_refused_by_name_and_left_alone() {
+        let temp = short_temp();
+        let planted = temp.path().join("host.log");
+        std::fs::create_dir(&planted).unwrap();
+        std::fs::write(planted.join("theirs"), "kept").unwrap();
+        let error = private_file(&planted).unwrap_err();
+        assert_eq!(
+            sandbox::in_the_way(&error),
+            Some(planted.as_path()),
+            "{error}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(planted.join("theirs")).unwrap(),
+            "kept"
         );
     }
 
