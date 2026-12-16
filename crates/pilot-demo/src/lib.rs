@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::base::Root;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -309,6 +309,13 @@ pub struct DemoView {
     /// Whether the textarea was composing when `Elsewhere` was pressed.
     compose_press: Option<bool>,
     _activation: Subscription,
+    /// On `--enter-form`, the window shows only a single-line `line` input, a `next` input
+    /// that Enter in `line` focuses, and an `enter-probe` button labelled `enters=N`.
+    enter_form: bool,
+    enter_line: Entity<InputState>,
+    enter_next: Entity<InputState>,
+    pub enters: u32,
+    _enter: Subscription,
 }
 
 /// How the stacked-dialogs fixture opens Dialog B from Dialog A's button.
@@ -467,6 +474,20 @@ impl DemoView {
             ));
             cx.notify();
         });
+        let enter_line = cx.new(|cx| InputState::new(window, cx));
+        let enter_next = cx.new(|cx| InputState::new(window, cx));
+        let enter = cx.subscribe_in(
+            &enter_line,
+            window,
+            |view: &mut Self, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    view.enters += 1;
+                    view.enter_next
+                        .update(cx, |next, cx| next.focus(window, cx));
+                    cx.notify();
+                }
+            },
+        );
         Self {
             clicks: 0,
             cached_views: None,
@@ -563,6 +584,11 @@ impl DemoView {
             compose_seen: None,
             compose_press: None,
             _activation: activation,
+            enter_form: false,
+            enter_line,
+            enter_next,
+            enters: 0,
+            _enter: enter,
             env: cx.new(|cx| {
                 SelectState::new(
                     vec![EnvItem("dev".into()), EnvItem("prod".into())],
@@ -593,8 +619,8 @@ impl DemoView {
     }
 
     /// Applies the `--list`, `--popover`, `--board`, `--board-autopan`, `--board-autopan-now`,
-    /// `--context-menu`, `--compose`, `--select-in-dialog` and `--secret` flags and the
-    /// `--dir <path>`, `--fetch <url>`, `--board-shapes <n>`, `--render-delay-ms <n>`,
+    /// `--context-menu`, `--compose`, `--enter-form`, `--select-in-dialog` and `--secret` flags
+    /// and the `--dir <path>`, `--fetch <url>`, `--board-shapes <n>`, `--render-delay-ms <n>`,
     /// `--late-paint-ms <n>`, `--ticker-ms <n>`, `--ticker-heavy <n>`, `--notes-bytes <n>`,
     /// `--slow-phase <render|prepaint|paint:MS>`, `--quads <opaque|translucent:N>` and
     /// `--cached-views <mode>` pairs from `args`; unknown args are ignored.
@@ -622,6 +648,9 @@ impl DemoView {
         }
         if args.iter().any(|arg| arg == "--compose") {
             self.compose = true;
+        }
+        if args.iter().any(|arg| arg == "--enter-form") {
+            self.enter_form = true;
         }
         if args.iter().any(|arg| arg == "--select-in-dialog") {
             self.select_in_dialog = true;
@@ -1319,6 +1348,9 @@ impl Render for DemoView {
         if self.notes_form {
             return self.notes_fixture(window, cx).into_any_element();
         }
+        if self.enter_form {
+            return self.enter_fixture().into_any_element();
+        }
         if let Some(value) = self.big_value.clone() {
             return v_flex()
                 .size_full()
@@ -1989,6 +2021,28 @@ impl DemoView {
                         .role(Role::PasswordInput)
                         .h(px(80.)),
                 ),
+            )
+    }
+
+    /// The `--enter-form` layout: `line`, whose Enter presses are counted and move focus to
+    /// `next`, and the count's probe.
+    fn enter_fixture(&self) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .child(
+                Input::new(&self.enter_line)
+                    .id("line")
+                    .accessibility_id("line"),
+            )
+            .child(
+                Input::new(&self.enter_next)
+                    .id("next")
+                    .accessibility_id("next"),
+            )
+            .child(
+                Button::new("enter-probe")
+                    .accessibility_id("enter-probe")
+                    .label(format!("enters={}", self.enters)),
             )
     }
 
