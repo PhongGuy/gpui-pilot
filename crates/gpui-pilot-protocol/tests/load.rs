@@ -87,3 +87,77 @@ fn describe_is_describe_measured_without_a_share() {
     );
     assert!(load::report_since(load::cpu_time()).contains("cpus"));
 }
+
+use load::Round;
+
+#[test]
+fn a_round_within_its_budget_passes_however_busy() {
+    for busy in [None, Some(0.2), Some(0.95)] {
+        assert_eq!(
+            load::after_round(70., 70., busy, 1, 3),
+            Round::Pass,
+            "{busy:?}"
+        );
+    }
+    assert_eq!(load::after_round(12., 70., Some(0.95), 3, 3), Round::Pass);
+}
+
+#[test]
+fn a_miss_on_a_quiet_machine_fails_in_the_first_round() {
+    assert_eq!(load::after_round(70.1, 70., Some(0.4), 1, 3), Round::Fail);
+    assert_eq!(
+        load::after_round(90., 70., Some(load::CONTENDED_BUSY), 1, 3),
+        Round::Fail
+    );
+}
+
+#[test]
+fn a_miss_with_an_unreadable_busy_share_fails() {
+    assert_eq!(load::after_round(90., 70., None, 1, 3), Round::Fail);
+}
+
+#[test]
+fn a_miss_on_an_overloaded_machine_measures_again() {
+    assert_eq!(load::after_round(72.7, 70., Some(0.92), 1, 3), Round::Retry);
+    assert_eq!(load::after_round(72.7, 70., Some(0.71), 2, 3), Round::Retry);
+}
+
+#[test]
+fn a_miss_in_the_last_round_fails_however_busy() {
+    assert_eq!(load::after_round(72.7, 70., Some(0.92), 3, 3), Round::Fail);
+}
+
+#[test]
+fn waiting_stops_at_the_first_quiet_window() {
+    let mut readings = [Some(0.9), None, Some(0.75), Some(0.3), Some(0.1)].into_iter();
+    let mut taken = 0;
+    let waited = load::wait_quieter_by(20, || {
+        taken += 1;
+        readings.next().flatten()
+    });
+    assert_eq!(taken, 4);
+    assert_eq!(
+        waited,
+        load::Waited {
+            windows: 4,
+            quiet: Some(0.3)
+        }
+    );
+}
+
+#[test]
+fn waiting_stops_at_the_limit_on_a_machine_that_stays_busy() {
+    let mut taken = 0;
+    let waited = load::wait_quieter_by(20, || {
+        taken += 1;
+        Some(0.95)
+    });
+    assert_eq!(taken, 20);
+    assert_eq!(
+        waited,
+        load::Waited {
+            windows: 20,
+            quiet: None
+        }
+    );
+}

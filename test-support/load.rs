@@ -81,11 +81,20 @@ pub fn report() -> String {
 
 /// As `report`, with the CPUs' busy share since `start`, a `cpu_time` taken as measuring began.
 pub fn report_since(start: Option<CpuTime>) -> String {
+    report_measured(busy_since(start))
+}
+
+/// The CPUs' busy share since `start`; `None` when either sample is unreadable.
+pub fn busy_since(start: Option<CpuTime>) -> Option<f64> {
+    start
+        .zip(cpu_time())
+        .and_then(|(start, now)| busy_share(start, now))
+}
+
+/// As `report`, with a busy share already measured.
+pub fn report_measured(busy: Option<f64>) -> String {
     let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
     let text = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
-    let busy = start
-        .zip(cpu_time())
-        .and_then(|(start, now)| busy_share(start, now));
     describe_measured(&text, cpus, busy)
 }
 
@@ -119,4 +128,64 @@ pub fn gpu_stats_optional(test: &str) -> bool {
         eprintln!("{test}: GPU stats optional (GPUI_PILOT_GPU_STATS_OPTIONAL=1)");
     }
     optional
+}
+
+/// What a timing test does after one round of measurements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Round {
+    Pass,
+    Retry,
+    Fail,
+}
+
+/// Decides a round (1-based): within budget passes; a miss measures again only while rounds
+/// remain and the round's busy share was above `CONTENDED_BUSY`, so load never passes a miss.
+/// Accepted hole: an intermittent CPU-heavy regression can pass one round in `max_rounds`.
+pub fn after_round(
+    slowest_ms: f64,
+    budget_ms: f64,
+    busy: Option<f64>,
+    round: u32,
+    max_rounds: u32,
+) -> Round {
+    if slowest_ms <= budget_ms {
+        Round::Pass
+    } else if busy.is_some_and(|share| share > CONTENDED_BUSY) && round < max_rounds {
+        Round::Retry
+    } else {
+        Round::Fail
+    }
+}
+
+/// How a wait for a quieter machine ended: windows sampled, and the quiet share if one came.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Waited {
+    pub windows: u32,
+    pub quiet: Option<f64>,
+}
+
+/// Samples up to `limit` windows with `sample`, stopping at the first that reads below
+/// `CONTENDED_BUSY`; an unreadable window counts as busy.
+pub fn wait_quieter_by(limit: u32, mut sample: impl FnMut() -> Option<f64>) -> Waited {
+    for windows in 1..=limit {
+        if let Some(share) = sample().filter(|share| *share < CONTENDED_BUSY) {
+            return Waited {
+                windows,
+                quiet: Some(share),
+            };
+        }
+    }
+    Waited {
+        windows: limit,
+        quiet: None,
+    }
+}
+
+/// Blocks up to 20 s for a 1 s window with the CPUs under `CONTENDED_BUSY` busy.
+pub fn wait_quieter() -> Waited {
+    wait_quieter_by(20, || {
+        let before = cpu_time();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        busy_share(before?, cpu_time()?)
+    })
 }
