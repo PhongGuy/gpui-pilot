@@ -960,21 +960,24 @@ impl ClipboardArgs {
 }
 
 impl PickFileArgs {
-    /// Exactly one of non-empty `paths`, `cancel: true` and a non-empty `fail`; the `Err` text
-    /// is for the client. Paths stay as given: the driver resolves relative ones against the
-    /// project folder.
-    pub fn request(self) -> Result<Request, String> {
+    /// Exactly one of non-empty `paths`, `cancel: true` and a non-empty `fail`; any other
+    /// combination is `InvalidArgument`. Paths stay as given: the driver resolves relative ones
+    /// against the project folder.
+    pub fn request(self) -> Result<Request, ToolError> {
+        let invalid = |message: &str| ToolError::new(ErrorCode::InvalidArgument, message);
         if self.fail.as_deref() == Some("") {
-            return Err("`fail` needs a message for the app's prompt error".into());
+            return Err(
+                invalid("`fail` needs a message for the app's prompt error").with("field", "fail")
+            );
         }
         let answer = match (self.paths.filter(|p| !p.is_empty()), self.cancel, self.fail) {
             (Some(paths), false, None) => PickAnswer::Paths(paths),
             (None, true, None) => PickAnswer::Cancel,
             (None, false, Some(message)) => PickAnswer::Fail(message),
             _ => {
-                return Err(
-                    "pass exactly one of non-empty `paths`, `cancel: true` and `fail`".into(),
-                );
+                return Err(invalid(
+                    "pass exactly one of non-empty `paths`, `cancel: true` and `fail`",
+                ));
             }
         };
         Ok(Request::PickFile {
@@ -1416,7 +1419,10 @@ mod tests {
             json!({"paths": ["a"], "cancel": true}),
         ] {
             let pick: PickFileArgs = args(bad.clone()).unwrap();
-            assert!(pick.request().is_err(), "{bad}");
+            let error = pick.request().unwrap_err();
+            assert_eq!(error.code(), ErrorCode::InvalidArgument, "{bad}");
+            assert!(error.error.message.contains("exactly one"), "{bad}");
+            assert!(!error.details.contains_key("field"), "{bad}");
         }
     }
 
@@ -1454,11 +1460,16 @@ mod tests {
             json!({"fail": "x", "paths": ["a"], "cancel": true}),
         ] {
             let pick: PickFileArgs = args(bad.clone()).unwrap();
-            assert!(pick.request().is_err(), "{bad}");
+            let error = pick.request().unwrap_err();
+            assert_eq!(error.code(), ErrorCode::InvalidArgument, "{bad}");
+            assert!(error.error.message.contains("exactly one"), "{bad}");
+            assert!(!error.details.contains_key("field"), "{bad}");
         }
         let empty: PickFileArgs = args(json!({"fail": ""})).unwrap();
         let error = empty.request().unwrap_err();
-        assert!(error.contains("`fail`"), "{error}");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(error.error.message.contains("`fail`"), "{error:?}");
+        assert_eq!(error.details["field"], json!("fail"));
     }
 
     #[test]
