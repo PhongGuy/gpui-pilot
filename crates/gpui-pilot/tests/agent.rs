@@ -199,6 +199,27 @@ impl Agent {
         }
     }
 
+    /// Waits up to 5 s for every state line in `want`, in any order; panics with every line seen.
+    fn wait_states(&self, want: &[&str]) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut missing = want.to_vec();
+        let mut seen = Vec::new();
+        while !missing.is_empty() {
+            match self
+                .states
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(line) => {
+                    missing.retain(|want| *want != line);
+                    seen.push(line);
+                }
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
+                    panic!("no states {missing:?} within 5 s; saw {seen:?}")
+                }
+            }
+        }
+    }
+
     fn wait_exit(&mut self, limit: Duration) -> Option<ExitStatus> {
         let deadline = Instant::now() + limit;
         while Instant::now() < deadline {
@@ -1066,28 +1087,7 @@ fn an_app_that_restarts_itself_is_followed_to_its_successor() {
     agent.wait_state("restarting");
     // gpui's helper starts the successor only once `kill -0` fails on the old pid.
     agent.wait_state("opened");
-
-    let Reply::Tree { nodes, .. } = agent.ok(tree(None, Some(id("count")), 15_000)) else {
-        panic!("not a tree")
-    };
-    assert!(nodes.iter().any(|n| n.id.as_deref() == Some("count")));
-    let shot = agent.dir.path().join("successor.png");
-    let Reply::Screenshot { w, scale, .. } = agent.ok(Request::Screenshot {
-        target: None,
-        path: shot,
-    }) else {
-        panic!("not a screenshot")
-    };
-    assert_eq!((w, scale), (1920, 1.5), "the successor's window was placed");
-    let reply = agent.ok(click(id("count"), 5000));
-    assert!(matches!(reply, Reply::Click { .. }), "{reply:?}");
-    agent.wait_state("clicks=1 name=\"\"");
-
-    assert_eq!(agent.ok(Request::Close), Reply::Closed);
-    let status = agent
-        .wait_exit(Duration::from_secs(10))
-        .expect("the agent exits after close");
-    assert!(status.success(), "{status}");
+    drives_the_successor(&mut agent, 15_000);
 }
 
 #[test]
@@ -1184,6 +1184,99 @@ fn an_app_alive_past_the_grace_without_its_window_is_not_running() {
         "the app got its grace to exit first: {:?}",
         started.elapsed()
     );
+}
+
+/// Whether `pid` still runs: present in `/proc` and not a zombie.
+fn alive(pid: Pid) -> bool {
+    std::fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero()))
+        .is_ok_and(|line| !line.rsplit(") ").next().is_some_and(|t| t.starts_with('Z')))
+}
+
+/// Asserts the agent drives the successor: a tree within `timeout_ms`, a placed window, a click,
+/// then a clean close.
+fn drives_the_successor(agent: &mut Agent, timeout_ms: u64) {
+    let Reply::Tree { nodes, .. } = agent.ok(tree(None, Some(id("count")), timeout_ms)) else {
+        panic!("not a tree")
+    };
+    assert!(nodes.iter().any(|n| n.id.as_deref() == Some("count")));
+    let shot = agent.dir.path().join("successor.png");
+    let Reply::Screenshot { w, scale, .. } = agent.ok(Request::Screenshot {
+        target: None,
+        path: shot,
+    }) else {
+        panic!("not a screenshot")
+    };
+    assert_eq!((w, scale), (1920, 1.5), "the successor's window was placed");
+    let reply = agent.ok(click(id("count"), 5000));
+    assert!(matches!(reply, Reply::Click { .. }), "{reply:?}");
+    agent.wait_state("clicks=1 name=\"\"");
+    assert_eq!(agent.ok(Request::Close), Reply::Closed);
+    let status = agent
+        .wait_exit(Duration::from_secs(10))
+        .expect("the agent exits after close");
+    assert!(status.success(), "{status}");
+}
+
+#[test]
+fn a_request_while_a_restarting_app_lingers_follows_its_successor() {
+    if !session_tests() {
+        return;
+    }
+    let (mut agent, hello) = Agent::start_with(
+        PROTOCOL_VERSION,
+        &["PILOT_DEMO_RESTART=1", "PILOT_DEMO_EXIT_DELAY_MS=1000"],
+    );
+    assert!(
+        matches!(hello, Outcome::Ok(Reply::Hello { .. })),
+        "{hello:?}"
+    );
+    agent.wait_state("opened");
+    let old = demo_pid(agent.child.id());
+    std::fs::write(agent.dir.path().join("data/restart"), "").unwrap();
+    // The window is gone; gpui's helper starts the successor only once the old pid exits.
+    agent.wait_state("lingering");
+    assert!(alive(old), "the request goes out inside the gap");
+
+    let error = agent.err(tree(None, None, 0));
+    assert_eq!(error.code, ErrorCode::NotRunning, "{error:?}");
+    // Only a request that waited for the exit sees the old process gone; a failed follow would
+    // have closed the socket instead of answering.
+    assert!(
+        !alive(old),
+        "the gap request waited for the old process to exit"
+    );
+    agent.wait_state("opened");
+    drives_the_successor(&mut agent, 0);
+}
+
+#[test]
+fn a_request_while_the_old_app_lingers_beside_its_successor_follows_the_successor() {
+    if !session_tests() {
+        return;
+    }
+    let (mut agent, hello) = Agent::start_with(
+        PROTOCOL_VERSION,
+        &["PILOT_DEMO_RESTART=1", "PILOT_DEMO_EXIT_DELAY_MS=1800"],
+    );
+    assert!(
+        matches!(hello, Outcome::Ok(Reply::Hello { .. })),
+        "{hello:?}"
+    );
+    agent.wait_state("opened");
+    let old = demo_pid(agent.child.id());
+    std::fs::write(agent.dir.path().join("data/respawn"), "").unwrap();
+    // The successor's window opens while the old process still lingers without one.
+    agent.wait_states(&["lingering", "opened"]);
+    assert!(alive(old), "the request goes out inside the gap");
+
+    let error = agent.err(tree(None, None, 0));
+    assert_eq!(error.code, ErrorCode::NotRunning, "{error:?}");
+    // The grace waited for the old process, then the successor already up was adopted.
+    assert!(
+        !alive(old),
+        "the gap request waited for the old process to exit"
+    );
+    drives_the_successor(&mut agent, 0);
 }
 
 #[test]
