@@ -80,4 +80,13 @@ fn main() {
         })
         .detach();
     });
+    // A test hook: linger `PILOT_DEMO_EXIT_DELAY_MS` after the event loop ends, so a session
+    // test can reach the agent while the window is gone but the process has not exited.
+    if let Some(ms) = std::env::var("PILOT_DEMO_EXIT_DELAY_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+    {
+        println!("STATE lingering");
+        std::thread::sleep(Duration::from_millis(ms));
+    }
 }
