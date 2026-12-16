@@ -2,9 +2,9 @@
 //! window as if the platform had delivered it.
 
 use gpui_kit::{
-    App, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, PlatformInput, Point, ScrollDelta,
-    ScrollEvent, Window, point, px,
+    App, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, PlatformInput, Point,
+    ScrollDelta, ScrollEvent, Window, point, px,
 };
 pub use gpui_pilot_protocol::{MAX_NOTCHES, NOTCH_MS_RANGE};
 
@@ -307,10 +307,11 @@ pub(crate) fn modifier_only(keystroke: &Keystroke) -> Option<Modifiers> {
 }
 
 /// Presses and releases each keystroke in order; an unbound key inserts its `key_char` as
-/// text. The release follows its press with no presented frame between, since a focused
-/// element's keyboard click fires on the key-up of a key-down it saw. A keystroke of only
-/// modifiers is a modifier change and its release, as Linux platforms deliver it, so it never
-/// enters keyboard modality, which would hide hover and tooltips.
+/// text, Enter and Tab none, as on Linux. The release follows its press with no presented
+/// frame between, since a focused element's keyboard click fires on the key-up of a key-down
+/// it saw. A keystroke of only modifiers is a modifier change and its release, as Linux
+/// platforms deliver it, so it never enters keyboard modality, which would hide hover and
+/// tooltips.
 pub fn dispatch_keystrokes(window: &mut Window, cx: &mut App, keystrokes: Vec<Keystroke>) {
     press_keystrokes(window, cx, keystrokes, Modifiers::default());
 }
@@ -330,7 +331,20 @@ pub(crate) fn press_keystrokes(
             continue;
         }
         keystroke.modifiers |= held;
-        window.dispatch_keystroke(keystroke.clone(), cx);
+        // Linux drops control characters from key text, so Enter and Tab reach only their
+        // bindings; GPUI's simulated input method would add "\n" or "\t" after a propagation.
+        if keystroke.key_char.is_none() && matches!(keystroke.key.as_str(), "enter" | "tab") {
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        } else {
+            window.dispatch_keystroke(keystroke.clone(), cx);
+        }
         window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
     }
 }

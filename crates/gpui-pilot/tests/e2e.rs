@@ -436,6 +436,54 @@ async fn a_line_break_in_headless_text_presses_enter() {
     assert_eq!(pilot.ok("close", json!({})).await["exit_code"], json!(0));
 }
 
+/// Enter carries no text, as a Linux keyboard sends it: a textarea that submits on Enter
+/// submits without a newline.
+#[tokio::test(flavor = "multi_thread")]
+async fn enter_submits_a_textarea_without_a_newline() {
+    let chat = |tree: &Value| {
+        tree["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| {
+                n["path"].as_array().unwrap().contains(&json!("chat")) && n.get("role").is_some()
+            })
+            .unwrap_or_else(|| panic!("no text node under `chat`: {tree}"))["value"]
+            .clone()
+    };
+    let pilot = Pilot::start(Some(&config())).await;
+    let mut launch = launch_args();
+    launch["args"] = json!(["--enter-form"]);
+    pilot.ok("launch", launch).await;
+    pilot
+        .ok("type", json!({"text": "ab", "target": id("chat")}))
+        .await;
+    pilot.ok("key", json!({"keys": "enter"})).await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert_eq!(
+        node_named(&tree, "submit-probe")["name"],
+        json!("submits=1")
+    );
+    assert_eq!(chat(&tree), json!("ab"), "{tree}");
+    assert_eq!(pilot.ok("close", json!({})).await["exit_code"], json!(0));
+}
+
+/// Tab carries no text either, so Tab over a selection in a single-line input keeps it.
+#[tokio::test(flavor = "multi_thread")]
+async fn tab_keeps_a_selection_in_a_single_line_input() {
+    let pilot = Pilot::start(Some(&config())).await;
+    let mut launch = launch_args();
+    launch["args"] = json!(["--enter-form"]);
+    pilot.ok("launch", launch).await;
+    pilot
+        .ok("type", json!({"text": "cd", "target": id("line")}))
+        .await;
+    pilot.ok("key", json!({"keys": "ctrl-a tab"})).await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert_eq!(node_named(&tree, "line")["value"], json!("cd"), "{tree}");
+    assert_eq!(pilot.ok("close", json!({})).await["exit_code"], json!(0));
+}
+
 /// LF and CRLF both reach a textarea as one line break.
 #[tokio::test(flavor = "multi_thread")]
 async fn headless_line_breaks_reach_a_textarea_as_newlines() {
