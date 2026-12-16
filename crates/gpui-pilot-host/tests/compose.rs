@@ -697,8 +697,8 @@ fn a_click_elsewhere_commits_the_preedit_before_its_press() {
 }
 
 #[test]
-fn a_click_that_misses_still_ends_the_composition() {
-    let (missed, line, after) = with_demo(640., 400., 1.0, |mut h| async move {
+fn a_press_that_fails_before_its_input_leaves_the_composition_open() {
+    let failed = with_demo(640., 400., 1.0, |mut h| async move {
         open_compose(&mut h).await;
         let pilot = Pilot::new(h.platform.clone());
         composed(
@@ -706,30 +706,78 @@ fn a_click_that_misses_still_ends_the_composition() {
                 .handle(compose(Some("ni"), None, Some(id("compose"))), &mut h.cx)
                 .await,
         );
-        let miss = Request::Click {
-            target: id("nowhere"),
+        let press = |target: Target, timeout_ms: u64| Request::Click {
+            target,
             button: MouseButton::Left,
             count: 1,
             modifiers: Vec::new(),
+            timeout_ms,
+            settle_ms: 0,
+        };
+        let drag = |from: Target, to: Target| Request::Drag {
+            from,
+            to,
+            steps: 2,
+            button: MouseButton::Left,
+            modifiers: Vec::new(),
+            hold: false,
             timeout_ms: 0,
             settle_ms: 0,
         };
-        let missed = refusal(&pilot.handle(miss, &mut h.cx).await).0;
-        settled(&h).await;
-        let line = probe(&h);
-        let after = refusal(
-            &pilot
-                .handle(compose(None, Some(ComposeEnd::Cancel), None), &mut h.cx)
-                .await,
-        );
-        (missed, line, after)
+        // A retried miss polls several times before it fails, and none of its looks may end it.
+        let requests = [
+            press(id("nowhere"), 0),
+            press(id("nowhere"), 100),
+            press(
+                Target::IdSuffix {
+                    id_suffix: String::new(),
+                },
+                0,
+            ),
+            Request::Type {
+                text: "x".into(),
+                target: Some(id("nowhere")),
+                timeout_ms: 0,
+                settle_ms: 0,
+            },
+            drag(id("nowhere"), id("compose-probe")),
+            drag(id("compose-other"), id("nowhere")),
+            Request::Compose {
+                text: Some("ma".into()),
+                end: None,
+                target: Some(id("nowhere")),
+                timeout_ms: 0,
+                settle_ms: 0,
+            },
+        ];
+        // Each request starts from the same preedit, so every one is judged on its own.
+        let mut failed = Vec::new();
+        for request in requests {
+            composed(
+                &pilot
+                    .handle(compose(Some("ni"), None, None), &mut h.cx)
+                    .await,
+            );
+            let code = refusal(&pilot.handle(request, &mut h.cx).await).0;
+            settled(&h).await;
+            failed.push((code, probe(&h)));
+        }
+        failed
     });
-    assert_eq!(missed, ErrorCode::ElementNotFound);
+    use ErrorCode::{ElementNotFound, InvalidArgument};
+    let open = r#"compose text="ni" marked=true keys=0 seen=active press=none"#;
     assert_eq!(
-        line,
-        r#"compose text="ni" marked=false keys=0 seen=active press=none"#
+        failed,
+        [
+            (ElementNotFound, open.to_string()),
+            (ElementNotFound, open.to_string()),
+            (InvalidArgument, open.to_string()),
+            (ElementNotFound, open.to_string()),
+            (ElementNotFound, open.to_string()),
+            (ElementNotFound, open.to_string()),
+            (ElementNotFound, open.to_string()),
+        ]
     );
-    assert!(after.1.contains("nothing is composing"), "{}", after.1);
 }
 
 #[test]
