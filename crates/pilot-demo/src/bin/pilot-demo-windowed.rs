@@ -56,8 +56,9 @@ fn main() {
                 .detach();
                 println!("STATE opened");
 
-                // A test hook: a `restart` or `quit` file in the working directory makes the app restart
-                // itself or quit, so a session test can drive an exit the agent did not ask for.
+                // A test hook: a `restart`, `respawn` or `quit` file in the working directory makes
+                // the app restart itself or quit, so a session test can drive an exit the agent did
+                // not ask for.
                 // Removing the file is the trigger, so a later poll never fires it twice.
                 if std::env::var("PILOT_DEMO_RESTART").as_deref() == Ok("1") {
                     cx.spawn(async move |cx| {
@@ -68,6 +69,20 @@ fn main() {
                             if std::fs::remove_file("restart").is_ok() {
                                 println!("STATE restarting");
                                 cx.update(|cx| cx.restart());
+                            } else if std::fs::remove_file("respawn").is_ok() {
+                                // Unlike gpui's helper, the successor starts before this exits.
+                                println!("STATE respawning");
+                                let exe = std::env::current_exe().expect("the demo's path");
+                                let args = std::env::args_os().skip(1);
+                                #[expect(
+                                    clippy::zombie_processes,
+                                    reason = "the successor outlives this process"
+                                )]
+                                std::process::Command::new(exe)
+                                    .args(args)
+                                    .spawn()
+                                    .expect("start the successor");
+                                cx.update(|cx| cx.quit());
                             } else if std::fs::remove_file("quit").is_ok() {
                                 println!("STATE quitting");
                                 cx.update(|cx| cx.quit());
