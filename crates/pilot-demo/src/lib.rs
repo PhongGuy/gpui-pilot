@@ -310,12 +310,16 @@ pub struct DemoView {
     compose_press: Option<bool>,
     _activation: Subscription,
     /// On `--enter-form`, the window shows only a single-line `line` input, a `next` input
-    /// that Enter in `line` focuses, and an `enter-probe` button labelled `enters=N`.
+    /// that Enter in `line` focuses, and an `enter-probe` button labelled `enters=N`, then a
+    /// `chat` textarea that submits on Enter and a `submit-probe` button labelled `submits=N`.
     enter_form: bool,
     enter_line: Entity<InputState>,
     enter_next: Entity<InputState>,
     pub enters: u32,
     _enter: Subscription,
+    enter_chat: Entity<TextareaState>,
+    pub submits: u32,
+    _submit: Subscription,
 }
 
 /// How the stacked-dialogs fixture opens Dialog B from Dialog A's button.
@@ -488,6 +492,17 @@ impl DemoView {
                 }
             },
         );
+        let enter_chat = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true));
+        let submit = cx.subscribe_in(
+            &enter_chat,
+            window,
+            |view: &mut Self, _, event: &InputEvent, _, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    view.submits += 1;
+                    cx.notify();
+                }
+            },
+        );
         Self {
             clicks: 0,
             cached_views: None,
@@ -589,6 +604,9 @@ impl DemoView {
             enter_next,
             enters: 0,
             _enter: enter,
+            enter_chat,
+            submits: 0,
+            _submit: submit,
             env: cx.new(|cx| {
                 SelectState::new(
                     vec![EnvItem("dev".into()), EnvItem("prod".into())],
@@ -2043,6 +2061,18 @@ impl DemoView {
                 Button::new("enter-probe")
                     .accessibility_id("enter-probe")
                     .label(format!("enters={}", self.enters)),
+            )
+            .child(
+                div().id("chat").test_support().child(
+                    Textarea::new(&self.enter_chat)
+                        .accessibility_id("chat")
+                        .h(px(80.)),
+                ),
+            )
+            .child(
+                Button::new("submit-probe")
+                    .accessibility_id("submit-probe")
+                    .label(format!("submits={}", self.submits)),
             )
     }
 
