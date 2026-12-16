@@ -311,7 +311,8 @@ pub struct DemoView {
     _activation: Subscription,
     /// On `--enter-form`, the window shows only a single-line `line` input, a `next` input
     /// that Enter in `line` focuses, and an `enter-probe` button labelled `enters=N`, then a
-    /// `chat` textarea that submits on Enter and a `submit-probe` button labelled `submits=N`.
+    /// `chat` textarea that submits on unshifted Enter and a `submit-probe` button labelled
+    /// `submits=N`.
     enter_form: bool,
     enter_line: Entity<InputState>,
     enter_next: Entity<InputState>,
@@ -497,7 +498,8 @@ impl DemoView {
             &enter_chat,
             window,
             |view: &mut Self, _, event: &InputEvent, _, cx| {
-                if let InputEvent::PressEnter { .. } = event {
+                // Shift-Enter is the kit's line break, so only an unshifted press submits.
+                if let InputEvent::PressEnter { shift: false, .. } = event {
                     view.submits += 1;
                     cx.notify();
                 }

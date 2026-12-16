@@ -440,17 +440,6 @@ async fn a_line_break_in_headless_text_presses_enter() {
 /// submits without a newline.
 #[tokio::test(flavor = "multi_thread")]
 async fn enter_submits_a_textarea_without_a_newline() {
-    let chat = |tree: &Value| {
-        tree["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|n| {
-                n["path"].as_array().unwrap().contains(&json!("chat")) && n.get("role").is_some()
-            })
-            .unwrap_or_else(|| panic!("no text node under `chat`: {tree}"))["value"]
-            .clone()
-    };
     let pilot = Pilot::start(Some(&config())).await;
     let mut launch = launch_args();
     launch["args"] = json!(["--enter-form"]);
@@ -464,7 +453,7 @@ async fn enter_submits_a_textarea_without_a_newline() {
         node_named(&tree, "submit-probe")["name"],
         json!("submits=1")
     );
-    assert_eq!(chat(&tree), json!("ab"), "{tree}");
+    assert_eq!(chat_value(&tree), json!("ab"), "{tree}");
     assert_eq!(pilot.ok("close", json!({})).await["exit_code"], json!(0));
 }
 
@@ -481,6 +470,77 @@ async fn tab_keeps_a_selection_in_a_single_line_input() {
     pilot.ok("key", json!({"keys": "ctrl-a tab"})).await;
     let tree = pilot.ok("tree", json!({})).await;
     assert_eq!(node_named(&tree, "line")["value"], json!("cd"), "{tree}");
+    assert_eq!(pilot.ok("close", json!({})).await["exit_code"], json!(0));
+}
+
+/// The value of the `chat` textarea's text node in the `--enter-form` layout.
+fn chat_value(tree: &Value) -> Value {
+    tree["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["path"].as_array().unwrap().contains(&json!("chat")) && n.get("role").is_some())
+        .unwrap_or_else(|| panic!("no text node under `chat`: {tree}"))["value"]
+        .clone()
+}
+
+/// Shift-Enter in a submit-on-Enter textarea is the kit's line break: one newline, no submit.
+#[tokio::test(flavor = "multi_thread")]
+async fn shift_enter_breaks_a_line_in_a_submit_on_enter_textarea() {
+    let pilot = Pilot::start(Some(&config())).await;
+    let mut launch = launch_args();
+    launch["args"] = json!(["--enter-form"]);
+    pilot.ok("launch", launch).await;
+    pilot
+        .ok("type", json!({"text": "ab", "target": id("chat")}))
+        .await;
+    pilot.ok("key", json!({"keys": "shift-enter c"})).await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert_eq!(
+        node_named(&tree, "submit-probe")["name"],
+        json!("submits=0")
+    );
+    assert_eq!(chat_value(&tree), json!("ab\nc"), "{tree}");
+    assert_eq!(pilot.ok("close", json!({})).await["exit_code"], json!(0));
+}
+
+/// Ctrl-Enter is the kit's submit gesture: it submits once and types nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_enter_submits_a_textarea_once_without_text() {
+    let pilot = Pilot::start(Some(&config())).await;
+    let mut launch = launch_args();
+    launch["args"] = json!(["--enter-form"]);
+    pilot.ok("launch", launch).await;
+    pilot
+        .ok("type", json!({"text": "ab", "target": id("chat")}))
+        .await;
+    pilot.ok("key", json!({"keys": "ctrl-enter"})).await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert_eq!(
+        node_named(&tree, "submit-probe")["name"],
+        json!("submits=1")
+    );
+    assert_eq!(chat_value(&tree), json!("ab"), "{tree}");
+    assert_eq!(pilot.ok("close", json!({})).await["exit_code"], json!(0));
+}
+
+/// Shift-Tab over a selection moves focus back one field and leaves the selected text alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn shift_tab_moves_focus_back_and_keeps_a_selection() {
+    let pilot = Pilot::start(Some(&config())).await;
+    let mut launch = launch_args();
+    launch["args"] = json!(["--enter-form"]);
+    pilot.ok("launch", launch).await;
+    pilot
+        .ok("type", json!({"text": "cd", "target": id("line")}))
+        .await;
+    pilot
+        .ok("type", json!({"text": "ef", "target": id("next")}))
+        .await;
+    pilot.ok("key", json!({"keys": "ctrl-a shift-tab x"})).await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert_eq!(node_named(&tree, "next")["value"], json!("ef"), "{tree}");
+    assert_eq!(node_named(&tree, "line")["value"], json!("cdx"), "{tree}");
     assert_eq!(pilot.ok("close", json!({})).await["exit_code"], json!(0));
 }
 
