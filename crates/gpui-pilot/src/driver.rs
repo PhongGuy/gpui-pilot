@@ -418,6 +418,103 @@ fn type_pieces(text: &str, timeout_ms: u64, settle_ms: u64) -> Vec<TypePiece> {
         .collect()
 }
 
+/// What one step of a headless `type` with line breaks sends: text, or Enter presses.
+#[derive(Debug, PartialEq)]
+enum Stroke {
+    Text(String),
+    Enter(usize),
+}
+
+/// One step of a headless `type` with line breaks, with the bytes of the text it covers.
+#[derive(Debug, PartialEq)]
+struct TypeStep {
+    stroke: Stroke,
+    span: std::ops::Range<usize>,
+    timeout_ms: u64,
+    settle_ms: u64,
+}
+
+/// Plans a headless `type`: the text between line breaks as `type_pieces`, each run of breaks
+/// as Enter presses (a CRLF is one), at most `TYPE_CHUNK_CHARS` per step for the same reason.
+/// A leading break gets an empty text step first, so the focusing click and the host's
+/// refusals come before any Enter. The timeout rides the first step and the settle the last.
+fn type_steps(text: &str, timeout_ms: u64, settle_ms: u64) -> Vec<TypeStep> {
+    let bytes = text.as_bytes();
+    let is_break = |at: usize| matches!(bytes.get(at), Some(b'\n' | b'\r'));
+    let step = |stroke, span| TypeStep {
+        stroke,
+        span,
+        timeout_ms: 0,
+        settle_ms: 0,
+    };
+    let mut steps = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let start = at;
+        if is_break(at) {
+            let mut presses = 0;
+            let mut run = at;
+            while is_break(at) {
+                at += if bytes[at..].starts_with(b"\r\n") {
+                    2
+                } else {
+                    1
+                };
+                presses += 1;
+                if presses == TYPE_CHUNK_CHARS || !is_break(at) {
+                    steps.push(step(Stroke::Enter(presses), run..at));
+                    (presses, run) = (0, at);
+                }
+            }
+        } else {
+            // Breaks are ASCII, so stopping on one never cuts a character.
+            while at < bytes.len() && !is_break(at) {
+                at += 1;
+            }
+            let mut from = start;
+            for piece in type_pieces(&text[start..at], 0, 0) {
+                let to = from + piece.text.len();
+                steps.push(step(Stroke::Text(piece.text), from..to));
+                from = to;
+            }
+        }
+    }
+    if matches!(
+        steps.first(),
+        Some(TypeStep {
+            stroke: Stroke::Enter(_),
+            ..
+        })
+    ) {
+        steps.insert(0, step(Stroke::Text(String::new()), 0..0));
+    }
+    if let Some(first) = steps.first_mut() {
+        first.timeout_ms = timeout_ms;
+    }
+    if let Some(last) = steps.last_mut() {
+        last.settle_ms = settle_ms;
+    }
+    steps
+}
+
+/// The forms of a typed `text` an app could hold: the text itself, and with a line break,
+/// each line, the lines joined (a single-line input drops the breaks) and the text with every
+/// break as LF (a textarea's form).
+fn secret_forms(text: &str) -> Vec<String> {
+    let mut forms = vec![text.to_owned()];
+    if text.contains(['\n', '\r']) {
+        let lines: Vec<&str> = text.split(['\n', '\r']).filter(|l| !l.is_empty()).collect();
+        let joined = lines.concat();
+        let lf = text.replace("\r\n", "\n").replace('\r', "\n");
+        for form in lines.into_iter().map(str::to_owned).chain([joined, lf]) {
+            if !form.is_empty() && !forms.contains(&form) {
+                forms.push(form);
+            }
+        }
+    }
+    forms
+}
+
 /// Polls `child` until it exits or `limit` passes; `None` when it is still running.
 fn wait_for_exit(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
     let deadline = Instant::now() + limit;
@@ -864,13 +961,18 @@ impl Driver {
         let (text, redact) = (args.text.clone(), args.redact);
         // Remembered before sending: an error reply cannot say whether the input was masked,
         // so the text stays a secret unless the host answers that it was not.
-        let known = self.secrets.contains(&text);
-        self.remember(&text);
+        let forms = secret_forms(&text);
+        let known: Vec<bool> = forms.iter().map(|f| self.secrets.contains(f)).collect();
+        for form in &forms {
+            self.remember(form);
+        }
         match self.type_chunks(args, budget) {
             Ok(reply) => {
                 let result = typed_result(&reply, &text, redact);
-                if result.get("redacted").is_none() && !known {
-                    self.secrets.retain(|s| *s != text);
+                if result.get("redacted").is_none() {
+                    for (form, _) in forms.iter().zip(known).filter(|(_, known)| !known) {
+                        self.secrets.retain(|s| s != form);
+                    }
                 }
                 Ok(result)
             }
@@ -920,6 +1022,13 @@ impl Driver {
     /// so a text of one chunk or less is a single plain call. A failure reports a lower bound on
     /// the characters typed, since the failing chunk may be partly typed.
     fn type_chunks(&mut self, args: TypeArgs, budget: Duration) -> Result<Reply, ToolError> {
+        let headless = self
+            .running
+            .as_ref()
+            .is_some_and(|r| r.mode == Mode::Headless);
+        if headless && args.text.contains(['\n', '\r']) {
+            return self.type_lines(args);
+        }
         if self.running.is_none() || args.text.chars().count() <= TYPE_CHUNK_CHARS {
             return self.call(args.request(), budget);
         }
@@ -963,6 +1072,64 @@ impl Driver {
                     for end in ends {
                         self.remember(&args.text[..typed_bytes + end]);
                     }
+                    return Err(typed_progress(error, typed, total));
+                }
+            }
+        }
+        Ok(Reply::Type { settled, masked })
+    }
+
+    /// Types a headless text with line breaks as the steps of `type_steps`, pressing Enter for
+    /// each break as session does. A failure reports the characters before the failing step and
+    /// remembers every form of every prefix the app could hold, as `type_chunks` does.
+    fn type_lines(&mut self, args: TypeArgs) -> Result<Reply, ToolError> {
+        let total = args.text.chars().count();
+        let mut target = args.target.map(Into::into);
+        let mut masked = false;
+        let mut settled = false;
+        for step in type_steps(&args.text, args.timeout_ms, args.settle_ms) {
+            let budget = Duration::from_millis(step.timeout_ms.saturating_add(step.settle_ms));
+            let request = match step.stroke {
+                Stroke::Text(text) => Request::Type {
+                    text,
+                    target: target.take(),
+                    timeout_ms: step.timeout_ms,
+                    settle_ms: step.settle_ms,
+                },
+                Stroke::Enter(presses) => Request::Key {
+                    keys: vec!["enter"; presses].join(" "),
+                    settle_ms: step.settle_ms,
+                    phase: None,
+                },
+            };
+            let pressed = matches!(request, Request::Key { .. });
+            match (pressed, self.call(request, budget)) {
+                (
+                    false,
+                    Ok(Reply::Type {
+                        settled: done,
+                        masked: hidden,
+                    }),
+                ) => {
+                    masked |= hidden;
+                    settled = done;
+                }
+                (true, Ok(Reply::Key { settled: done, .. })) => settled = done,
+                (_, Ok(other)) => {
+                    return Err(ToolError::new(
+                        ErrorCode::Internal,
+                        format!("unexpected reply {other:?}"),
+                    ));
+                }
+                (_, Err(error)) => {
+                    let failing = &args.text[step.span.clone()];
+                    let ends = failing.char_indices().map(|(at, _)| at);
+                    for end in ends.chain([failing.len()]) {
+                        for form in secret_forms(&args.text[..step.span.start + end]) {
+                            self.remember(&form);
+                        }
+                    }
+                    let typed = args.text[..step.span.start].chars().count();
                     return Err(typed_progress(error, typed, total));
                 }
             }
@@ -1286,6 +1453,100 @@ mod tests {
         let joined: String = pieces.iter().map(|p| p.text.as_str()).collect();
         assert_eq!(joined, text);
         assert_eq!(pieces[0].text.chars().count(), 40);
+    }
+
+    /// What a step sends, for comparing plans: the text or the number of Enter presses, with
+    /// the timeout and settle it carries.
+    fn sent(steps: &[TypeStep]) -> Vec<(String, u64, u64)> {
+        steps
+            .iter()
+            .map(|step| match &step.stroke {
+                Stroke::Text(text) => (format!("type {text:?}"), step.timeout_ms, step.settle_ms),
+                Stroke::Enter(n) => (format!("enter x{n}"), step.timeout_ms, step.settle_ms),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn text_without_a_line_break_plans_exactly_the_type_pieces() {
+        let texts = [
+            String::new(),
+            "abc".to_owned(),
+            "a".repeat(40),
+            "a".repeat(41),
+            "é漢😀e\u{301}".repeat(23),
+        ];
+        for text in texts {
+            let steps = type_steps(&text, 500, 200);
+            let pieces: Vec<(String, u64, u64)> = type_pieces(&text, 500, 200)
+                .into_iter()
+                .map(|p| (format!("type {:?}", p.text), p.timeout_ms, p.settle_ms))
+                .collect();
+            assert_eq!(sent(&steps), pieces, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn line_breaks_plan_enter_presses_between_text_pieces() {
+        let plan = |text: &str| sent(&type_steps(text, 500, 200));
+        let t = |text: &str, timeout, settle| (format!("type {text:?}"), timeout, settle);
+        let e = |n, settle| (format!("enter x{n}"), 0, settle);
+        assert_eq!(plan("\n"), [t("", 500, 0), e(1, 200)]);
+        assert_eq!(plan("a\n"), [t("a", 500, 0), e(1, 200)]);
+        assert_eq!(plan("\n\na"), [t("", 500, 0), e(2, 0), t("a", 0, 200)]);
+        assert_eq!(plan("a\r\nb"), [t("a", 500, 0), e(1, 0), t("b", 0, 200)]);
+        assert_eq!(plan("a\n\rb"), [t("a", 500, 0), e(2, 0), t("b", 0, 200)]);
+        assert_eq!(plan("a\r\rb"), [t("a", 500, 0), e(2, 0), t("b", 0, 200)]);
+        assert_eq!(
+            plan("a\nb\nc"),
+            [
+                t("a", 500, 0),
+                e(1, 0),
+                t("b", 0, 0),
+                e(1, 0),
+                t("c", 0, 200)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_line_is_chunked_and_a_long_run_of_breaks_is_capped_per_press() {
+        let text = format!("{}\n{}", "a".repeat(41), "\r\n".repeat(41));
+        let steps = type_steps(&text, 500, 200);
+        let t = |text: String, timeout, settle| (format!("type {text:?}"), timeout, settle);
+        let e = |n, settle| (format!("enter x{n}"), 0, settle);
+        assert_eq!(
+            sent(&steps),
+            [
+                t("a".repeat(40), 500, 0),
+                t("a".into(), 0, 0),
+                e(40, 0),
+                e(2, 200)
+            ]
+        );
+        // The spans tile the text, so a failing step knows what was typed before it.
+        let mut at = 0;
+        for step in &steps {
+            assert_eq!(step.span.start, at);
+            at = step.span.end;
+        }
+        assert_eq!(at, text.len());
+        assert_eq!(steps[3].span, 42 + 39 * 2..text.len());
+    }
+
+    #[test]
+    fn the_secret_forms_of_a_text_add_each_line_and_the_lines_joined() {
+        assert_eq!(secret_forms("hunter2"), ["hunter2"]);
+        assert_eq!(
+            secret_forms("pass\r\nword\n"),
+            ["pass\r\nword\n", "pass", "word", "password", "pass\nword\n"]
+        );
+        // A textarea stores every break as LF, so a short-lined CR text is kept in that form.
+        assert_eq!(
+            secret_forms("ab\r\ncd\re"),
+            ["ab\r\ncd\re", "ab", "cd", "e", "abcde", "ab\ncd\ne"]
+        );
+        assert_eq!(secret_forms("\n"), ["\n"]);
     }
 
     fn fixture(config: Option<&str>) -> (Driver, tempfile::TempDir) {
@@ -2682,5 +2943,139 @@ mod tests {
             );
         }
         driver.close(false).unwrap();
+    }
+
+    /// A fake host recording every frame it reads as raw JSON on `seen`. It answers `type` and
+    /// `key` in turn from `answers` (true: success, false: an `Internal` failure) and stops at
+    /// anything else or when the answers run out.
+    fn recording_host(
+        seen: std::sync::mpsc::Sender<Value>,
+        answers: Vec<bool>,
+    ) -> impl FnOnce(std::os::unix::net::UnixStream) + Send + 'static {
+        use gpui_pilot_protocol::{BackendFrame, ClientFrame, write_line};
+        use std::io::BufRead;
+        move |stream| {
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            let mut answers = answers.into_iter();
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                let frame: ClientFrame = serde_json::from_str(&line).unwrap();
+                seen.send(serde_json::from_str(&line).unwrap()).unwrap();
+                line.clear();
+                let Some(ok) = answers.next() else { return };
+                let reply = match frame.request {
+                    Request::Type { .. } => Reply::Type {
+                        settled: true,
+                        masked: false,
+                    },
+                    Request::Key { .. } => Reply::Key {
+                        settled: true,
+                        held: Vec::new(),
+                    },
+                    _ => return,
+                };
+                let outcome = if ok {
+                    Outcome::Ok(reply)
+                } else {
+                    Outcome::Err(PilotError::new(ErrorCode::Internal, "refused"))
+                };
+                write_line(&mut writer, &BackendFrame::new(frame.id, outcome)).unwrap();
+            }
+        }
+    }
+
+    /// Types `text` (with `target` and a 300 ms settle) into a recording host answering
+    /// `answers`, in `mode`; the outcome, the frames' requests and the remembered secrets.
+    fn record_type(
+        mode: Mode,
+        text: &str,
+        answers: Vec<bool>,
+    ) -> (Result<Value, ToolError>, Vec<Value>, Vec<String>) {
+        let (mut driver, _root) = fixture(None);
+        let project = driver.root.clone();
+        let (seen, frames) = std::sync::mpsc::channel();
+        let host = recording_host(seen, answers);
+        hold_in(&mut driver, "/usr/bin/sleep", &["60"], mode, project, host);
+        let args = serde_json::from_value::<TypeArgs>(json!({
+            "text": text,
+            "target": {"id": ["line"]},
+            "settle_ms": 300,
+        }))
+        .unwrap();
+        let outcome = driver.type_text(args);
+        let secrets = driver.secrets().to_vec();
+        driver.close(false).unwrap();
+        let requests = frames
+            .try_iter()
+            .map(|frame: Value| frame["request"].clone())
+            .filter(|request| request["op"] != json!("close"))
+            .collect();
+        (outcome, requests, secrets)
+    }
+
+    #[test]
+    fn a_headless_line_break_goes_out_as_enter_presses_between_type_requests() {
+        let (outcome, requests, _) = record_type(Mode::Headless, "ab\n\ncd", vec![true; 3]);
+        assert_eq!(outcome.unwrap(), json!({"settled": true}));
+        let ops: Vec<&Value> = requests.iter().map(|r| &r["op"]).collect();
+        assert_eq!(ops, [&json!("type"), &json!("key"), &json!("type")]);
+        assert_eq!(requests[0]["text"], json!("ab"));
+        assert_eq!(requests[0]["target"], json!({"id": ["line"]}));
+        assert_eq!(requests[0]["settle_ms"], json!(0));
+        assert_eq!(
+            requests[1],
+            json!({"op": "key", "keys": "enter enter", "settle_ms": 0}),
+            "a key step carries no phase"
+        );
+        assert_eq!(requests[2]["text"], json!("cd"));
+        assert!(
+            requests[2].get("target").is_none_or(Value::is_null),
+            "{requests:?}"
+        );
+        assert_eq!(requests[2]["settle_ms"], json!(300));
+    }
+
+    #[test]
+    fn a_text_without_a_line_break_goes_out_as_one_type_request_as_before() {
+        let (outcome, requests, _) = record_type(Mode::Headless, "abc", vec![true]);
+        outcome.unwrap();
+        let args = json!({"text": "abc", "target": {"id": ["line"]}, "settle_ms": 300});
+        let plain = serde_json::from_value::<TypeArgs>(args).unwrap().request();
+        let expected = serde_json::to_value(plain).unwrap();
+        assert_eq!(requests, [expected]);
+    }
+
+    #[test]
+    fn a_refused_leading_empty_type_presses_no_enter() {
+        let (outcome, requests, _) = record_type(Mode::Headless, "\nsecret", vec![false]);
+        let error = outcome.unwrap_err();
+        assert_eq!(error.details["typed"], json!(0), "{error:?}");
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert_eq!(requests[0]["op"], json!("type"));
+        assert_eq!(requests[0]["text"], json!(""));
+        assert_eq!(requests[0]["target"], json!({"id": ["line"]}));
+    }
+
+    #[test]
+    fn a_failed_enter_reports_what_was_typed_and_keeps_every_form_secret() {
+        let text = "pass\r\nword";
+        let (outcome, requests, secrets) = record_type(Mode::Headless, text, vec![true, false]);
+        let error = outcome.unwrap_err();
+        assert_eq!(error.details["typed"], json!(4), "{error:?}");
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        for held in ["pass", "pass\r", "pass\r\n", "word", "password", text] {
+            let mut later = json!({"value": held});
+            crate::redact::scrub_value(&mut later, &secrets);
+            assert_ne!(later["value"], json!(held), "{held:?} in {secrets:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_line_break_goes_out_unsplit() {
+        let (outcome, requests, _) = record_type(Mode::Session, "a\nb", vec![true]);
+        outcome.unwrap();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert_eq!(requests[0]["text"], json!("a\nb"));
     }
 }

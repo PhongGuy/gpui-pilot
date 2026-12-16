@@ -412,6 +412,58 @@ async fn a_textarea_over_the_kit_limit_types_masked_and_has_no_value_to_slice() 
     assert_eq!(pilot.ok("close", json!({})).await["exit_code"], json!(0));
 }
 
+/// A line break in headless text is an Enter press: a single-line input counts it, and the
+/// focus it moves takes the text after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_break_in_headless_text_presses_enter() {
+    let pilot = Pilot::start(Some(&config())).await;
+    let mut launch = launch_args();
+    launch["args"] = json!(["--enter-form"]);
+    pilot.ok("launch", launch).await;
+    pilot
+        .ok("type", json!({"text": "abc\n", "target": id("line")}))
+        .await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert_eq!(node_named(&tree, "enter-probe")["name"], json!("enters=1"));
+    assert_eq!(node_named(&tree, "line")["value"], json!("abc"));
+    pilot
+        .ok("type", json!({"text": "d\ne", "target": id("line")}))
+        .await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert_eq!(node_named(&tree, "enter-probe")["name"], json!("enters=2"));
+    assert_eq!(node_named(&tree, "line")["value"], json!("abcd"));
+    assert_eq!(node_named(&tree, "next")["value"], json!("e"), "{tree}");
+    assert_eq!(pilot.ok("close", json!({})).await["exit_code"], json!(0));
+}
+
+/// LF and CRLF both reach a textarea as one line break.
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_line_breaks_reach_a_textarea_as_newlines() {
+    let notes = |tree: &Value| {
+        tree["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| {
+                n["path"].as_array().unwrap().contains(&json!("notes")) && n.get("role").is_some()
+            })
+            .unwrap_or_else(|| panic!("no text node under `notes`: {tree}"))["value"]
+            .clone()
+    };
+    for text in ["a\nb", "a\r\nb"] {
+        let pilot = Pilot::start(Some(&config())).await;
+        let mut launch = launch_args();
+        launch["args"] = json!(["--notes-bytes", "0"]);
+        pilot.ok("launch", launch).await;
+        pilot
+            .ok("type", json!({"text": text, "target": id("notes")}))
+            .await;
+        let tree = pilot.ok("tree", json!({})).await;
+        assert_eq!(notes(&tree), json!("a\nb"), "{text:?}");
+        assert_eq!(pilot.ok("close", json!({})).await["exit_code"], json!(0));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn select_rows_are_clicked_by_an_id_suffix() {
     let pilot = Pilot::start(Some(&config())).await;
