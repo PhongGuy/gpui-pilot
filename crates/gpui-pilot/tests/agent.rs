@@ -1101,9 +1101,10 @@ fn an_app_that_quits_without_a_successor_still_ends_the_agent_at_once() {
         "{hello:?}"
     );
     agent.wait_state("opened");
+    let demo = demo_pid(agent.child.id());
     std::fs::write(agent.dir.path().join("data/quit"), "").unwrap();
     agent.wait_state("quitting");
-    std::thread::sleep(Duration::from_millis(500));
+    wait_gone(demo);
 
     let started = Instant::now();
     write_line(
@@ -1122,6 +1123,67 @@ fn an_app_that_quits_without_a_successor_still_ends_the_agent_at_once() {
         .wait_exit(Duration::from_secs(10))
         .expect("the agent ends");
     assert!(!status.success(), "{status}");
+}
+
+#[test]
+fn a_request_while_the_app_exits_after_its_window_waits_for_the_exit() {
+    if !session_tests() {
+        return;
+    }
+    let (mut agent, hello) = Agent::start_with(
+        PROTOCOL_VERSION,
+        &["PILOT_DEMO_RESTART=1", "PILOT_DEMO_EXIT_DELAY_MS=1000"],
+    );
+    assert!(
+        matches!(hello, Outcome::Ok(Reply::Hello { .. })),
+        "{hello:?}"
+    );
+    agent.wait_state("opened");
+    std::fs::write(agent.dir.path().join("data/quit"), "").unwrap();
+    // The event loop has ended and its window is gone; the process lives another second.
+    agent.wait_state("lingering");
+
+    write_line(
+        &mut agent.writer,
+        &ClientFrame::new(99, tree(None, None, 0)),
+    )
+    .unwrap();
+    let frame: Option<BackendFrame> = read_line(&mut agent.reader).unwrap();
+    assert!(
+        frame.is_none(),
+        "an app on its way out gets the answer of an exited app: {frame:?}"
+    );
+    let status = agent
+        .wait_exit(Duration::from_secs(10))
+        .expect("the agent ends");
+    assert!(!status.success(), "{status}");
+}
+
+#[test]
+fn an_app_alive_past_the_grace_without_its_window_is_not_running() {
+    if !session_tests() {
+        return;
+    }
+    let (mut agent, hello) = Agent::start_with(
+        PROTOCOL_VERSION,
+        &["PILOT_DEMO_RESTART=1", "PILOT_DEMO_EXIT_DELAY_MS=6000"],
+    );
+    assert!(
+        matches!(hello, Outcome::Ok(Reply::Hello { .. })),
+        "{hello:?}"
+    );
+    agent.wait_state("opened");
+    std::fs::write(agent.dir.path().join("data/quit"), "").unwrap();
+    agent.wait_state("lingering");
+
+    let started = Instant::now();
+    let error = agent.err(tree(None, None, 0));
+    assert_eq!(error.code, ErrorCode::NotRunning, "{error:?}");
+    assert!(
+        started.elapsed() >= Duration::from_millis(1900),
+        "the app got its grace to exit first: {:?}",
+        started.elapsed()
+    );
 }
 
 #[test]
@@ -1244,6 +1306,19 @@ fn demo_pid(root: u32) -> Pid {
         })
         .expect("the demo runs under the sandbox");
     Pid::from_raw(demo as i32).unwrap()
+}
+
+/// Waits up to 10 s until `pid` has exited (gone, or a zombie not yet reaped).
+fn wait_gone(pid: Pid) {
+    let stat = format!("/proc/{}/stat", pid.as_raw_nonzero());
+    for _ in 0..500 {
+        match std::fs::read_to_string(&stat) {
+            Err(_) => return,
+            Ok(line) if line.rsplit(") ").next().is_some_and(|t| t.starts_with('Z')) => return,
+            Ok(_) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    panic!("pid {} did not exit within 10 s", pid.as_raw_nonzero());
 }
 
 /// Stops the demo and resumes it from a thread after `stall`.

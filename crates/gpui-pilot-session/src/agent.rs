@@ -37,6 +37,9 @@ const TICK: Duration = Duration::from_millis(50);
 /// How long captures must stay unchanged before the app counts as settled, as the host's
 /// `QUIET_LAYOUT_MS`: an app can paint a hover frame and its content up to 130 ms apart.
 const QUIET: Duration = Duration::from_millis(160);
+/// How long a request that found no window waits for an app still alive to exit, so an app
+/// on its way out gets the answer of one that has ended.
+const EXIT_GRACE: Duration = Duration::from_secs(2);
 /// How long `pick_file` waits for a dialog when the request names no timeout.
 const PICK_TIMEOUT_MS: u64 = 10_000;
 
@@ -335,12 +338,25 @@ impl App {
 
     /// True once the process has exited, reaped or not: its pidfd polls readable.
     fn exited(&self) -> bool {
-        let mut fds = [PollFd::new(&self.pidfd, PollFlags::IN)];
-        let now = Timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        rustix::event::poll(&mut fds, Some(&now)).is_ok_and(|ready| ready > 0)
+        self.exits_within(Duration::ZERO)
+    }
+
+    /// True once the process has exited or exits within `wait`, polling its pidfd; a poll
+    /// interrupted by a signal polls again for what is left.
+    fn exits_within(&self, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let mut fds = [PollFd::new(&self.pidfd, PollFlags::IN)];
+            let left = Timespec {
+                tv_sec: left.as_secs() as i64,
+                tv_nsec: i64::from(left.subsec_nanos()),
+            };
+            match rustix::event::poll(&mut fds, Some(&left)) {
+                Err(rustix::io::Errno::INTR) => continue,
+                ready => return ready.is_ok_and(|ready| ready > 0),
+            }
+        }
     }
 }
 
@@ -592,6 +608,32 @@ impl Agent {
         }
     }
 
+    /// Whether the app has exited after a request failed with `error`. A lost window or tree
+    /// with the window gone while the process lives is an app on its way out: it gets
+    /// `EXIT_GRACE` to exit before the caller is told `NotRunning`.
+    fn exited_after(&mut self, error: &SessionError) -> bool {
+        if self.app.exited() {
+            return true;
+        }
+        if !matches!(
+            error,
+            SessionError::LaunchFailed {
+                stage: "window" | "atspi",
+                ..
+            }
+        ) {
+            return false;
+        }
+        let window = self.session.window(self.app.pid());
+        matches!(
+            window,
+            Err(SessionError::LaunchFailed {
+                stage: "window",
+                ..
+            })
+        ) && self.app.exits_within(EXIT_GRACE)
+    }
+
     /// Watches `successor` instead of the exited app and adopts its window; the old `App` stays
     /// until the pidfd opens, so a successor already gone leaves the agent to exit 1.
     fn take_over(&mut self, successor: u32, deadline: Instant) -> bool {
@@ -796,9 +838,10 @@ impl Agent {
                 Ok(reply) => Outcome::Ok(reply),
                 Err(Failure::Pilot(error)) => Outcome::Err(error),
                 Err(Failure::Session(error)) => {
-                    // An app that exited mid-request is followed first; the caller then gets
-                    // `NotRunning` and can retry against the successor.
-                    let exited = self.app.exited();
+                    // An app that exited mid-request, or whose window went and that exits
+                    // within `EXIT_GRACE`, is followed first; the caller then gets `NotRunning`
+                    // and can retry against the successor.
+                    let exited = self.exited_after(&error);
                     match request_error(error, exited && !self.follow()) {
                         Some(error) => Outcome::Err(error),
                         None => return ExitCode::from(1),
