@@ -388,7 +388,7 @@ impl PilotServer {
     }
 
     #[tool(
-        description = "Answer the app's open or save prompt with paths, or cancel it. fail (headless only) makes the app's prompt resolve to an error with that message, queued like any answer when no prompt is open. In session mode it waits up to `timeout_ms` for the dialog, may copy inputs into the launch directory, and reports in `paths` the paths the app was given."
+        description = "Answer the app's open or save prompt with paths, or cancel it. fail (headless only) makes the app's prompt resolve to an error with that message, queued like any answer when no prompt is open. Pass exactly one of non-empty `paths`, `cancel: true` and a non-empty `fail`; any other combination is InvalidArgument. In session mode it waits up to `timeout_ms` for the dialog, may copy inputs into the launch directory, and reports in `paths` the paths the app was given."
     )]
     async fn pick_file(
         &self,
@@ -402,7 +402,7 @@ impl PilotServer {
                 })
                 .await
             }
-            Err(text) => Ok(CallToolResult::error(vec![ContentBlock::text(text)])),
+            Err(error) => Ok(error.into_result()),
         }
     }
 

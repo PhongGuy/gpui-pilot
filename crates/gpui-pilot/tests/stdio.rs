@@ -100,8 +100,6 @@ async fn malformed_parameters_are_unstructured_error_results() {
         ("click", json!({})),
         ("click", json!({"target": {"id": ["a"], "x": 1, "y": 2}})),
         ("launch", json!({"mode": "remote"})),
-        ("pick_file", json!({})),
-        ("pick_file", json!({"paths": ["a"], "cancel": true})),
     ] {
         let result = pilot.try_call(tool, args.clone()).await.unwrap();
         assert_eq!(result.is_error, Some(true), "{tool} {args}");
@@ -121,6 +119,31 @@ async fn malformed_parameters_are_unstructured_error_results() {
         "{message}"
     );
     assert!(pilot.try_call("no_such_tool", json!({})).await.is_err());
+}
+
+#[tokio::test]
+async fn pick_file_refuses_its_own_argument_rules_as_structured_invalid_argument() {
+    // With no app running, a request that reached the driver would answer NotRunning.
+    let pilot = Pilot::start(None).await;
+    for args in [
+        json!({}),
+        json!({"paths": []}),
+        json!({"paths": ["a"], "cancel": true}),
+        json!({"fail": "x", "paths": ["a"]}),
+    ] {
+        let error = pilot.err("pick_file", args.clone()).await;
+        assert_eq!(error["code"], json!("InvalidArgument"), "{args}");
+        assert_eq!(error.get("field"), None, "{args}");
+        assert!(
+            error["message"].as_str().unwrap().contains("exactly one"),
+            "{args}: {error}"
+        );
+    }
+    let empty = pilot.err("pick_file", json!({"fail": ""})).await;
+    assert_eq!(empty["code"], json!("InvalidArgument"));
+    assert_eq!(empty["field"], json!("fail"));
+    let result = pilot.try_call("pick_file", json!({})).await.unwrap();
+    assert!(text(&result).contains("exactly one"), "{}", text(&result));
 }
 
 #[tokio::test]
