@@ -75,7 +75,7 @@ CI is a backstop, not a substitute for running the checks yourself. The `gate` j
 - One issue, one branch, one PR. The PR body says `Closes #N` and carries the issue's label. PRs are merged with a merge commit, never squashed.
 - Comments explain intent and the one non-obvious constraint, not what the code says.
 - Public types in the library crates are `#[non_exhaustive]`, and `gpui-pilot-protocol` exposes no dependency type.
-- `gpui-pilot-host` pins `gpui-kit` with `=`; the `gpui-pre-*` crates it names take caret requirements, moved along with each kit bump. No other dependency of the host or protocol crate may use `=`, since it would force that version on every app (`crates/gpui-pilot-host/tests/manifest.rs` fails on one).
+- `gpui-pilot-host` pins `gpui-kit` with `=`; the GPUI crates it names (`gpui`, `gpui_renderer_wgpu`) take caret requirements, moved along with each kit bump. No other dependency of the host or protocol crate may use `=`, since it would force that version on every app (`crates/gpui-pilot-host/tests/manifest.rs` fails on one).
 - Any change to the wire format bumps `PROTOCOL_VERSION`. The exception is an optional field that older hosts never receive, or an optional reply field the server accepts missing.
 
 ## Issues and pull requests
