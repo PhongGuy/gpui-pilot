@@ -31,11 +31,17 @@ The window and `cx.window_appearance()` both report the launch's `appearance`, `
 
 Headless mode shares the host's network. It is fast, needs no desktop, and is the mode to use for most checks.
 
-The headless tree lists the elements an app registers for tests. It also lists the gpui-kit list rows an app does not register, such as the rows of an open `Select`, which it reads from GPUI's accessibility tree:
+The headless tree lists the elements an app registers for tests. Since gpui-kit 1.0.0 the kit registers the rows of an open `Select` or `ComboBox` itself, with role `ListItem` and the row's text as its name, so target one by role and name, which works in both modes:
 
-- **Ids:** each row's path ends in `a11y-listitem-<n>`, numbered in drawn order. When its list has no registered id, the path also has an `a11y-list-<k>` segment before that. Pass the whole path as an `id` target to click one.
+```json
+{"target": {"role": "ListItem", "name": "green"}}
+```
+
+The row's own id is the kit's internal index form and may change between kit versions, so do not target it. The tree also lists `ListItem` rows nobody registers, such as kit `Breadcrumb` items or an app's own `div().id(..).role(Role::ListItem)` rows without `.test_support()`, which it reads from GPUI's accessibility tree:
+
+- **Ids:** each such row's path ends in `a11y-listitem-<n>`, numbered in drawn order. When its list has no registered id, the path also has an `a11y-list-<k>` segment before that. Pass the whole path as an `id` target to click one.
 - **Lifetime:** an id is valid for the tree that showed it; scrolling or filtering renumbers the rows.
-- **Names:** these rows carry no names. An app that renders its rows with its own `id(..).test_support()` gets ids named after their values, and those take precedence.
+- **Names:** these rows carry no names. A registered row always takes precedence, so a row is never listed twice.
 
 It also lists canvas shapes: the synthetic accessibility leaves an app publishes for what it draws on a canvas, such as the boxes of a diagram. GPUI only knows what an element tree says, so the app pushes one leaf per shape, bottom to top, from a div that has an id and a role:
 
@@ -232,7 +238,7 @@ fn open(&self, launch: Launch, cx: &mut App) -> Task<anyhow::Result<AnyWindowHan
 }
 ```
 
-Porting an app from v0.15.x (gpui-kit 0.13.0) to v0.16.0 (gpui-kit 1.0.0): gpui-kit 1.0.0 builds on the official `gpui` 0.3 crates instead of the `gpui-pre` fork, and `PilotApp` and `run` are unchanged. In the pilot package, set `gpui-kit = "=1.0.0"` and the host's tag. If the app or the pilot package names GPUI crates itself, rename them: `gpui-pre` is `gpui`, `gpui-pre-platform` is `gpui_platform`, `gpui-pre-linux` is `gpui_platform_linux`, `gpui-pre-wgpu` is `gpui_renderer_wgpu` and `gpui-pre-scheduler` is `gpui_scheduler`. GPUI's `ZED_*` environment variables are now `GPUI_*` (`GPUI_HEADLESS`, `GPUI_DEVICE_ID`, `GPUI_FONTS_*`); the pilot reads none of them. Log filters move with the crates: GPUI's Linux platform logs under `gpui_platform_linux` and its renderer under `gpui_renderer_wgpu`.
+Porting an app from v0.15.x (gpui-kit 0.13.0) to v0.16.0 (gpui-kit 1.0.0): gpui-kit 1.0.0 builds on the official `gpui` 0.3 crates instead of the `gpui-pre` fork, and `PilotApp` and `run` are unchanged. In the pilot package, set `gpui-kit = "=1.0.0"` and the host's tag. If the app or the pilot package names GPUI crates itself, rename them: `gpui-pre` is `gpui`, `gpui-pre-platform` is `gpui_platform`, `gpui-pre-linux` is `gpui_platform_linux`, `gpui-pre-wgpu` is `gpui_renderer_wgpu` and `gpui-pre-scheduler` is `gpui_scheduler`. GPUI's `ZED_*` environment variables are now `GPUI_*` (`GPUI_HEADLESS`, `GPUI_DEVICE_ID`, `GPUI_FONTS_*`); the pilot reads none of them. Kit `Select` and `ComboBox` rows now come from the kit, named, instead of as unnamed `a11y-listitem-<n>` rows: a test that clicked `a11y-listitem-2` now targets `{"role": "ListItem", "name": "green"}`. Log filters move with the crates: GPUI's Linux platform logs under `gpui_platform_linux` and its renderer under `gpui_renderer_wgpu`.
 
 `run` exits 2 when started outside the pilot, 3 on a protocol mismatch and 1 when `open` fails or resolves to a window that is not open; the server passes the error and the log tail to the agent.
 
