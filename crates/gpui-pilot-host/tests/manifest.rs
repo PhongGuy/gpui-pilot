@@ -72,7 +72,7 @@ fn gpu_stats_is_an_opt_in_feature_the_demo_forwards() {
         .as_table()
         .expect("the host declares features");
     assert!(
-        strings(&features["gpu-stats"]).contains(&"gpui-pre-wgpu/bench-support"),
+        strings(&features["gpu-stats"]).contains(&"gpui_renderer_wgpu/bench-support"),
         "{features:?}"
     );
     assert!(
@@ -81,7 +81,7 @@ fn gpu_stats_is_an_opt_in_feature_the_demo_forwards() {
             .is_none_or(|d| strings(d).is_empty()),
         "measuring must stay opt-in: {features:?}"
     );
-    let wgpu = &host["dependencies"]["gpui-pre-wgpu"];
+    let wgpu = &host["dependencies"]["gpui_renderer_wgpu"];
     assert_eq!(
         wgpu.get("optional").and_then(toml::Value::as_bool),
         Some(true)
@@ -90,10 +90,10 @@ fn gpu_stats_is_an_opt_in_feature_the_demo_forwards() {
         wgpu.get("features").is_none(),
         "bench-support only through gpu-stats: {wgpu}"
     );
-    let pre = &host["dependencies"]["gpui-pre"];
+    let gpui = &host["dependencies"]["gpui"];
     assert!(
-        strings(&pre["features"]).contains(&"bench-support"),
-        "{pre}"
+        strings(&gpui["features"]).contains(&"bench-support"),
+        "{gpui}"
     );
     let demo = table(&crates.join("pilot-demo").join("Cargo.toml"));
     assert_eq!(
@@ -113,23 +113,27 @@ fn locked_versions<'a>(lock: &'a toml::Table, name: &str) -> Vec<&'a str> {
         .collect()
 }
 
-// The host names gpui-pre crates with carets the kit pin does not move, so a kit bump
+// The GPUI crates the host names with carets beside the exact kit pin, sorted. Any
+// other gpui-prefixed dependency fails the check below until it is listed here or exempted.
+const BESIDE_THE_KIT: [&str; 2] = ["gpui", "gpui_renderer_wgpu"];
+const BESIDE_THE_KIT_EXEMPT: [&str; 2] = ["gpui-kit", "gpui-pilot-protocol"];
+
+// The host names GPUI crates with carets the kit pin does not move, so a kit bump
 // past them resolves a second copy and `gpu-stats` silently measures the one the kit never renders.
 #[test]
 fn the_lockfile_holds_one_copy_of_each_crate_the_host_names_beside_the_kit() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let lock = table(&root.join("Cargo.lock"));
     let host = table(&root.join("crates/gpui-pilot-host/Cargo.toml"));
-    let names: Vec<&String> = host["dependencies"]
+    let mut names: Vec<&str> = host["dependencies"]
         .as_table()
         .expect("the host declares dependencies")
         .keys()
-        .filter(|name| name.starts_with("gpui-pre"))
+        .map(String::as_str)
+        .filter(|name| name.starts_with("gpui") && !BESIDE_THE_KIT_EXEMPT.contains(name))
         .collect();
-    assert!(
-        names.iter().any(|n| *n == "gpui-pre") && names.iter().any(|n| *n == "gpui-pre-wgpu"),
-        "the host names {names:?}"
-    );
+    names.sort_unstable();
+    assert_eq!(names, BESIDE_THE_KIT, "the host names {names:?}");
     for name in names {
         let versions = locked_versions(&lock, name);
         assert_eq!(
@@ -144,19 +148,22 @@ fn the_lockfile_holds_one_copy_of_each_crate_the_host_names_beside_the_kit() {
 fn locked_versions_sees_a_second_copy() {
     let lock: toml::Table = r#"
         [[package]]
-        name = "gpui-pre-wgpu"
-        version = "0.3.16"
+        name = "gpui_renderer_wgpu"
+        version = "0.3.0"
 
         [[package]]
-        name = "gpui-pre"
-        version = "0.3.16"
+        name = "gpui"
+        version = "0.3.0"
 
         [[package]]
-        name = "gpui-pre-wgpu"
+        name = "gpui_renderer_wgpu"
         version = "0.4.0"
     "#
     .parse()
     .expect("a lockfile");
-    assert_eq!(locked_versions(&lock, "gpui-pre-wgpu"), ["0.3.16", "0.4.0"]);
-    assert_eq!(locked_versions(&lock, "gpui-pre"), ["0.3.16"]);
+    assert_eq!(
+        locked_versions(&lock, "gpui_renderer_wgpu"),
+        ["0.3.0", "0.4.0"]
+    );
+    assert_eq!(locked_versions(&lock, "gpui"), ["0.3.0"]);
 }
