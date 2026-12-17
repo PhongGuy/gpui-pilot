@@ -653,7 +653,7 @@ impl HasDisplayHandle for PilotWindow {
 
 impl PlatformWindow for PilotWindow {
     /// Keeps GPUI's accessibility callbacks but leaves it inactive: an active frame that
-    /// opens a kit menu trips gpui-pre's debug `set_focus` assert, so only `act` turns it on.
+    /// opens a kit menu trips GPUI's debug `set_focus` assert, so only `act` turns it on.
     fn a11y_init(&self, callbacks: gpui_kit::A11yCallbacks) {
         self.0.borrow_mut().a11y = Some(callbacks);
     }
@@ -963,6 +963,9 @@ pub(crate) mod tests {
         fn remove_where(&self, _: &mut dyn FnMut(&AtlasKey) -> bool) {}
         fn texture_bytes(&self, _: AtlasTextureId) -> usize {
             0
+        }
+        fn take_glyphs_invalidated(&self) -> bool {
+            false
         }
     }
 
@@ -1385,7 +1388,7 @@ pub(crate) mod tests {
         extra: Cell<bool>,
     }
 
-    /// A renderer that measures as gpui-pre-wgpu's does: each `render_scene` queues one entry
+    /// A renderer that measures as gpui_renderer_wgpu's does: each `render_scene` queues one entry
     /// of the shared fragment count, a readback queues nothing, and `take_gpu_stats` hands the
     /// queue back with 1 µs of GPU time per fragment.
     struct Measured(Arc<dyn PlatformAtlas>, Rc<Gpu>);

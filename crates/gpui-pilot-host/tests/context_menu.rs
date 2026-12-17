@@ -1,5 +1,5 @@
 //! A kit context menu opened over a focused element: the menu takes focus mid-prepaint, so
-//! accessibility must be inactive on that frame or gpui-pre's debug `set_focus` assert fires.
+//! accessibility must be inactive on that frame or GPUI's debug `set_focus` assert fires.
 
 mod common;
 

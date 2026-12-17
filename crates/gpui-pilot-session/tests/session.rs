@@ -1686,7 +1686,7 @@ fn gpui_still_drops_a_reused_cached_view_from_the_a11y_tree() {
 
 /// Pins GPUI's current behaviour, the negative control for `inner_cached_view`: a child drawn
 /// cached on every frame leaves the tree once the root redraws, and the miss carries the
-/// cached-view hint. If a gpui-pre bump fails this, cached views keep their a11y nodes and the
+/// cached-view hint. If a GPUI bump fails this, cached views keep their a11y nodes and the
 /// README's draw-uncached pattern and the hint can go.
 #[test]
 #[ignore = "runs inside the sandbox through gpui_still_drops_a_reused_cached_view_from_the_a11y_tree"]
