@@ -1,13 +1,14 @@
-//! A plain kit Select inside a kit Dialog: its synthetic rows lie outside the dialog's path
-//! but are drawn above it, so a row clicked by id is not occluded by the dialog.
+//! A plain kit Select inside a kit Dialog: its rows, registered by the kit with their names,
+//! lie inside the dialog's path and are ranked above the dialog host, so a row clicked by role
+//! and name is not occluded by it.
 
 mod common;
 
 use std::time::Duration;
 
 use common::{first_frame, tree_of, with_demo};
-use gpui_kit::{Bounds, Role, point, px};
-use gpui_pilot_host::{Layering, Pilot, a11y_only, observe, segment_of, settle};
+use gpui_kit::Role;
+use gpui_pilot_host::{Layering, Pilot, observe, segment_of, settle};
 use gpui_pilot_protocol::{MouseButton, Outcome, Reply, Request, Segment, Target};
 
 fn click(target: Target) -> Request {
@@ -35,7 +36,7 @@ fn text(segment: &Segment) -> String {
 }
 
 #[test]
-fn a_plain_selects_row_in_a_dialog_is_clicked_by_id() {
+fn a_plain_selects_row_in_a_dialog_is_clicked_by_role_and_name() {
     let (rows, dialog, clicked, chosen) = with_demo(640., 400., 1.0, |mut h| async move {
         first_frame(&h).await;
         h.demo.update(&mut h.cx, |demo, cx| {
@@ -64,20 +65,17 @@ fn a_plain_selects_row_in_a_dialog_is_clicked_by_id() {
             .update(&mut h.cx, |_, gpui_window, _| {
                 let mut observed = observe(gpui_window);
                 layering.assign(&mut observed);
-                let area = Bounds::new(point(px(0.), px(0.)), gpui_window.viewport_size());
-                let rows: Vec<_> = a11y_only(
-                    &tree,
-                    &layering,
-                    &observed,
-                    gpui_window.scale_factor(),
-                    area,
-                )
-                .into_iter()
-                .map(|r| {
-                    let path: Vec<String> = r.path.iter().map(|s| text(&segment_of(s))).collect();
-                    (path, r.layer.map(|l| l.rank))
-                })
-                .collect();
+                // A row whose node id GPUI's tree does not carry would get no rank and fall
+                // back to the no-rank occlusion rule, so every row must be ranked.
+                let rows: Vec<_> = observed
+                    .iter()
+                    .filter(|o| o.role == Some(Role::ListItem))
+                    .map(|o| {
+                        let path: Vec<String> =
+                            o.path.iter().map(|s| text(&segment_of(s))).collect();
+                        (path, o.label.clone(), o.layer.map(|l| l.rank))
+                    })
+                    .collect();
                 let dialog = observed
                     .iter()
                     .find(|o| o.role == Some(Role::Dialog))
@@ -91,8 +89,10 @@ fn a_plain_selects_row_in_a_dialog_is_clicked_by_id() {
             })
             .expect("the demo window is open");
         window.set_a11y_active(false);
-        let row = Target::Id {
-            id: vec![Segment::Str("a11y-listitem-2".into())],
+        let row = Target::Role {
+            role: "ListItem".into(),
+            name: "green".into(),
+            nth: None,
         };
         let clicked = pilot.handle(click(row), &mut h.cx).await;
         let chosen = h.demo.read_with(&h.cx, |d, cx| {
@@ -100,17 +100,26 @@ fn a_plain_selects_row_in_a_dialog_is_clicked_by_id() {
         });
         (rows, dialog, clicked, chosen)
     });
-    assert_eq!(rows.len(), 3, "{rows:#?}");
+    // `observe` returns snapshots unordered (a `tree` reply is in reading order), so compare
+    // the names as a set.
+    let mut names: Vec<_> = rows.iter().map(|(_, name, _)| name.as_deref()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [Some("blue"), Some("green"), Some("red")],
+        "{rows:#?}"
+    );
     let (dialog_path, dialog_rank) = dialog;
     let dialog_rank = dialog_rank.expect("the dialog host is ranked");
-    for (path, rank) in &rows {
+    for (path, _, rank) in &rows {
+        let rank = rank.unwrap_or_else(|| panic!("row {path:?} has no rank"));
         assert!(
-            rank.is_some_and(|r| r > dialog_rank),
-            "row {path:?} ranks {rank:?}, the dialog {dialog_rank}"
+            rank > dialog_rank,
+            "row {path:?} ranks {rank}, the dialog {dialog_rank} at {dialog_path:?}"
         );
         assert!(
-            !path.starts_with(&dialog_path),
-            "row {path:?} lies in the dialog {dialog_path:?}"
+            path.starts_with(&dialog_path),
+            "row {path:?} lies outside the dialog {dialog_path:?}"
         );
     }
     assert!(

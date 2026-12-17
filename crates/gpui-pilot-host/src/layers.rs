@@ -292,7 +292,7 @@ mod tests {
     use super::*;
     use crate::Authored;
     use crate::Observed;
-    use gpui_kit::accesskit::{Node, Role, TreeId, TreeInfo, TreeUpdate};
+    use gpui_kit::accesskit::{Node, Role, Tree, TreeId, TreeUpdate};
     use gpui_kit::{bounds, point, px, size};
 
     fn path(segments: &[&str]) -> Vec<ElementId> {
@@ -325,7 +325,7 @@ mod tests {
                 (main, main_node),
                 (root, root_node),
             ],
-            tree: Some(TreeInfo::new(root)),
+            tree: Some(Tree::new(root)),
             tree_id: TreeId::ROOT,
             focus: root,
         }
@@ -389,7 +389,7 @@ mod tests {
                 (b, b_node),
                 (shared, Node::new(Role::Button)),
             ],
-            tree: Some(TreeInfo::new(root)),
+            tree: Some(Tree::new(root)),
             tree_id: TreeId::ROOT,
             focus: root,
         });
@@ -399,7 +399,7 @@ mod tests {
 
     #[test]
     fn a_node_id_folds_the_path_as_gpuis_global_id_does() {
-        // gpui-pre 0.3.11 `extend_path_hash`: each id hashed by an FxHasher seeded with the
+        // gpui 0.3.0 `PathHash::extend`: each id hashed by an FxHasher seeded with the
         // prefix's hash, starting from 0.
         let p = path(&["a", "b"]);
         let expected = p.iter().fold(0_u64, |prefix, id| {
@@ -448,7 +448,7 @@ mod tests {
         nodes.push((root, window));
         TreeUpdate {
             nodes,
-            tree: Some(TreeInfo::new(root)),
+            tree: Some(Tree::new(root)),
             tree_id: TreeId::ROOT,
             focus: root,
         }

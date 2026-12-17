@@ -396,11 +396,20 @@ fn synthetic_groups(
     groups
 }
 
-/// A plain kit Select registers no rows; the pilot lists them from GPUI's accessibility tree
-/// and clicks one by its synthetic id.
+/// A row with role ListItem and `name`, as an agent targets a kit list row.
+fn list_item(name: &str) -> Target {
+    Target::Role {
+        role: "ListItem".into(),
+        name: name.into(),
+        nth: None,
+    }
+}
+
+/// Since gpui-kit 1.0.0 a plain kit Select registers its rows with their names, so an agent
+/// waits for and clicks one by role and name.
 #[test]
-fn a_plain_selects_rows_are_listed_and_clicked_from_the_accessibility_tree() {
-    let (rows, waited, chosen) = with_demo(640., 700., 1.0, |mut h| async move {
+fn a_plain_selects_row_is_clicked_by_role_and_name() {
+    let (waited, chosen) = with_demo(640., 700., 1.0, |mut h| async move {
         first_frame(&h).await;
         let pilot = Pilot::new(h.platform.clone());
         let open = Request::Click {
@@ -415,30 +424,17 @@ fn a_plain_selects_rows_are_listed_and_clicked_from_the_accessibility_tree() {
             pilot.handle(open, &mut h.cx).await,
             Outcome::Ok(Reply::Click { .. })
         ));
-        let groups = synthetic_groups(&tree_nodes(pilot.handle(whole_tree(), &mut h.cx).await));
-        let (list, rows) = groups
-            .into_iter()
-            .find(|(_, rows)| rows.len() == 3)
-            .expect("a synthetic list with the three plain rows");
-        // The popup is deferred to the window root, where it is the only unregistered list.
-        assert_eq!(list, "a11y-list-1");
-        let second = Target::Id {
-            id: vec![
-                Segment::Str(list.clone()),
-                Segment::Str("a11y-listitem-2".into()),
-            ],
-        };
         let waited = pilot
             .handle(
                 Request::Wait {
-                    until: gpui_pilot_protocol::WaitUntil::Visible(second.clone()),
+                    until: gpui_pilot_protocol::WaitUntil::Visible(list_item("green")),
                     timeout_ms: 1000,
                 },
                 &mut h.cx,
             )
             .await;
         let click = Request::Click {
-            target: second,
+            target: list_item("green"),
             button: MouseButton::Left,
             count: 1,
             modifiers: Vec::new(),
@@ -452,17 +448,47 @@ fn a_plain_selects_rows_are_listed_and_clicked_from_the_accessibility_tree() {
         let chosen = h
             .demo
             .read_with(&h.cx, |d, cx| d.plain.read(cx).selected_value().cloned());
-        (rows, waited, chosen)
+        (waited, chosen)
     });
-    assert_eq!(
-        rows,
-        ["a11y-listitem-1", "a11y-listitem-2", "a11y-listitem-3"]
-    );
     assert!(
         matches!(waited, Outcome::Ok(Reply::Wait { node: Some(_), .. })),
         "{waited:?}"
     );
     assert_eq!(chosen.as_deref(), Some("green"));
+}
+
+/// An open kit Select's row is listed once, as the kit registers it with its name, with no
+/// synthetic twin read from the accessibility tree.
+#[test]
+fn a_plain_selects_row_is_listed_once_with_its_name() {
+    let nodes = with_demo(640., 700., 1.0, |mut h| async move {
+        first_frame(&h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let open = Request::Click {
+            target: id("plain"),
+            button: MouseButton::Left,
+            count: 1,
+            modifiers: Vec::new(),
+            timeout_ms: 1000,
+            settle_ms: 2000,
+        };
+        assert!(matches!(
+            pilot.handle(open, &mut h.cx).await,
+            Outcome::Ok(Reply::Click { .. })
+        ));
+        tree_nodes(pilot.handle(whole_tree(), &mut h.cx).await)
+    });
+    let rows: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.role.as_deref() == Some("ListItem"))
+        .collect();
+    let names: Vec<_> = rows.iter().map(|n| n.name.as_deref()).collect();
+    assert_eq!(
+        names,
+        [Some("red"), Some("green"), Some("blue")],
+        "{rows:#?}"
+    );
+    assert!(synthetic_groups(&nodes).is_empty(), "{rows:#?}");
 }
 
 /// A Select whose rows register themselves adds no synthetic rows.
@@ -503,36 +529,58 @@ fn registered_select_rows_are_not_listed_twice() {
 }
 
 /// A window placed away from the screen's corner still reports its shown a11y-only rows as
-/// visible, since row bounds are relative to the window's content.
+/// visible, since row bounds are relative to the window's content, and one is clicked by its
+/// whole synthetic path.
 #[test]
 fn a11y_rows_are_visible_in_a_window_placed_off_the_corner() {
-    let rows = with_demo_placed(640., 700., point(px(200.), px(400.)), |mut h| async move {
-        first_frame(&h).await;
-        let pilot = Pilot::new(h.platform.clone());
-        let open = Request::Click {
-            target: id("plain"),
-            button: MouseButton::Left,
-            count: 1,
-            modifiers: Vec::new(),
-            timeout_ms: 1000,
-            settle_ms: 2000,
-        };
-        assert!(matches!(
-            pilot.handle(open, &mut h.cx).await,
-            Outcome::Ok(Reply::Click { .. })
-        ));
-        tree_nodes(pilot.handle(whole_tree(), &mut h.cx).await)
-            .into_iter()
-            .filter(|n| {
-                str_path(n)
-                    .last()
-                    .is_some_and(|s| s.starts_with("a11y-listitem-"))
-            })
-            .map(|n| (str_path(&n), n.visible))
-            .collect::<Vec<_>>()
-    });
-    assert_eq!(rows.len(), 3, "{rows:?}");
+    let (rows, clicked) =
+        with_demo_placed(640., 400., point(px(200.), px(400.)), |mut h| async move {
+            h.demo.update(&mut h.cx, |demo, cx| {
+                demo.configure(&["--a11y-rows".to_string()]);
+                cx.notify();
+            });
+            first_frame(&h).await;
+            let pilot = Pilot::new(h.platform.clone());
+            let nodes = tree_nodes(pilot.handle(whole_tree(), &mut h.cx).await);
+            let rows: Vec<_> = nodes
+                .iter()
+                .filter(|n| {
+                    str_path(n)
+                        .last()
+                        .is_some_and(|s| s.starts_with("a11y-listitem-"))
+                })
+                .map(|n| (n.path.clone(), n.visible))
+                .collect();
+            let second = rows
+                .get(1)
+                .map(|(path, _)| path.clone())
+                .unwrap_or_default();
+            let click = Request::Click {
+                target: Target::Id { id: second },
+                button: MouseButton::Left,
+                count: 1,
+                modifiers: Vec::new(),
+                timeout_ms: 1000,
+                settle_ms: 2000,
+            };
+            (rows, pilot.handle(click, &mut h.cx).await)
+        });
+    let tails: Vec<Vec<Segment>> = rows
+        .iter()
+        .map(|(path, _)| path[path.len().saturating_sub(2)..].to_vec())
+        .collect();
+    let tail = |n: u32| {
+        vec![
+            Segment::Str("a11y-list-1".into()),
+            Segment::Str(format!("a11y-listitem-{n}")),
+        ]
+    };
+    assert_eq!(tails, [tail(1), tail(2), tail(3)], "{rows:?}");
     assert!(rows.iter().all(|(_, visible)| *visible), "{rows:?}");
+    let Outcome::Ok(Reply::Click { clicked, .. }) = clicked else {
+        panic!("click: {clicked:?}");
+    };
+    assert_eq!(clicked.path.last(), tail(2).last(), "{clicked:?}");
 }
 
 fn tree_settle(outcome: Outcome) -> (Option<bool>, Option<u64>) {

@@ -200,8 +200,7 @@ pub struct DemoView {
     pub held: Option<String>,
     pub answer: Option<usize>,
     pub env: Entity<SelectState<Vec<EnvItem>>>,
-    /// A Select of plain strings whose rows register no ids, so only GPUI's accessibility
-    /// tree carries them.
+    /// A Select of plain strings; since gpui-kit 1.0.0 its rows register themselves, named.
     pub plain: Entity<SelectState<Vec<gpui_kit::SharedString>>>,
     /// Where the count is kept across a relaunch; `None` keeps it in memory only.
     pub persist: Option<PathBuf>,
@@ -267,6 +266,9 @@ pub struct DemoView {
     /// On `--select-in-dialog`, the window shows only a `sid-open` button opening a kit
     /// Dialog that holds the plain-string `sid-select`, whose popup is deferred to the root.
     pub select_in_dialog: bool,
+    /// On `--a11y-rows`, the window shows only `ar-list`, an unregistered list of three
+    /// unregistered ListItem rows that only GPUI's accessibility tree carries.
+    pub a11y_rows: bool,
     pub dialog_select: Entity<SelectState<Vec<gpui_kit::SharedString>>>,
     ctx_focus: gpui_kit::FocusHandle,
     focus_ctx_pending: bool,
@@ -569,6 +571,7 @@ impl DemoView {
             stacked_dialogs: None,
             dlg_b_clicks: 0,
             select_in_dialog: false,
+            a11y_rows: false,
             dialog_select: cx.new(|cx| {
                 SelectState::new(
                     vec!["red".into(), "green".into(), "blue".into()],
@@ -674,6 +677,9 @@ impl DemoView {
         }
         if args.iter().any(|arg| arg == "--select-in-dialog") {
             self.select_in_dialog = true;
+        }
+        if args.iter().any(|arg| arg == "--a11y-rows") {
+            self.a11y_rows = true;
         }
         if args.iter().any(|arg| arg == "--context-menu") {
             self.context_menu = true;
@@ -1359,6 +1365,9 @@ impl Render for DemoView {
         if self.select_in_dialog {
             return self.select_in_dialog_fixture().into_any_element();
         }
+        if self.a11y_rows {
+            return self.a11y_rows_fixture().into_any_element();
+        }
         if self.board {
             return self.board_fixture(window, cx).into_any_element();
         }
@@ -2042,6 +2051,22 @@ impl DemoView {
                         .h(px(80.)),
                 ),
             )
+    }
+
+    /// The `--a11y-rows` layout: rows with a role but no `.test_support()`, as an app's own
+    /// list divs or a kit list that registers nothing, so the pilot lists them as synthetic rows.
+    fn a11y_rows_fixture(&self) -> impl IntoElement {
+        v_flex().size_full().p(px(8.)).child(
+            div().id("ar-list").role(Role::List).w(px(160.)).children(
+                ["red", "green", "blue"].into_iter().map(|name| {
+                    div()
+                        .id(gpui_kit::SharedString::from(format!("ar-{name}")))
+                        .role(Role::ListItem)
+                        .h(px(28.))
+                        .child(name)
+                }),
+            ),
+        )
     }
 
     /// The `--enter-form` layout: `line`, whose Enter presses are counted and move focus to

@@ -605,7 +605,7 @@ async fn select_rows_are_clicked_by_an_id_suffix() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_plain_selects_rows_are_clicked_by_their_synthetic_id() {
+async fn a_plain_selects_row_is_clicked_by_role_and_name() {
     let pilot = Pilot::start(Some(&config())).await;
     // `plain` is the demo's bottom-most child: the default 400 px window clips it.
     let mut launch = launch_args();
@@ -613,30 +613,25 @@ async fn a_plain_selects_rows_are_clicked_by_their_synthetic_id() {
     pilot.ok("launch", launch).await;
     pilot.ok("click", json!({"target": id("plain")})).await;
     let tree = pilot.ok("tree", json!({})).await;
-    let rows: Vec<&Value> = tree["nodes"]
+    let names: Vec<&Value> = tree["nodes"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|n| {
-            n["path"]
-                .as_array()
-                .unwrap()
-                .last()
-                .and_then(|s| s.as_str())
-                .is_some_and(|s| s.starts_with("a11y-listitem-"))
-        })
+        .filter(|n| n["role"] == json!("ListItem"))
+        .map(|n| &n["name"])
         .collect();
-    assert!(rows.len() >= 3, "{tree}");
-    let row = rows
-        .iter()
-        .find(|n| ends_with(&n["path"], "a11y-listitem-3"))
-        .expect("a third synthetic row");
-    let path = row["path"].clone();
-    let clicked = pilot.ok("click", json!({"target": {"id": path}})).await;
-    assert!(
-        ends_with(&clicked["clicked"]["path"], "a11y-listitem-3"),
-        "{clicked}"
+    assert_eq!(
+        names,
+        [&json!("red"), &json!("green"), &json!("blue")],
+        "{tree}"
     );
+    let clicked = pilot
+        .ok(
+            "click",
+            json!({"target": {"role": "ListItem", "name": "blue"}}),
+        )
+        .await;
+    assert_eq!(clicked["clicked"]["name"], json!("blue"), "{clicked}");
     let tree = pilot.ok("tree", json!({})).await;
     let plain = tree["nodes"]
         .as_array()
