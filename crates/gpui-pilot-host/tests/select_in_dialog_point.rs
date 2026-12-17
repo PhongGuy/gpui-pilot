@@ -1,5 +1,5 @@
-//! A plain kit Select inside a kit Dialog clicked by point: its synthetic rows lie outside the
-//! dialog's path but are drawn above it, so the reply's hit names the row under the point.
+//! A plain kit Select inside a kit Dialog clicked by point: its rows are drawn above the
+//! dialog, so the reply's hit names the row under the point.
 
 mod common;
 
@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use common::{first_frame, with_demo};
 use gpui_pilot_host::{Pilot, settle};
-use gpui_pilot_protocol::{MouseButton, Outcome, Reply, Request, Segment, Target};
+use gpui_pilot_protocol::{MouseButton, Outcome, Reply, Request, Target};
 
 fn click(target: Target) -> Request {
     Request::Click {
@@ -65,8 +65,8 @@ fn a_plain_selects_row_in_a_dialog_clicked_by_point_is_the_hit() {
         };
         let row = nodes
             .into_iter()
-            .find(|n| n.path.last() == Some(&Segment::Str("a11y-listitem-2".into())))
-            .expect("the second row is listed");
+            .find(|n| n.role.as_deref() == Some("ListItem") && n.name.as_deref() == Some("green"))
+            .expect("the green row is listed");
         let b = &row.bounds;
         let at = Target::Point {
             x: b.x + b.w / 2.,

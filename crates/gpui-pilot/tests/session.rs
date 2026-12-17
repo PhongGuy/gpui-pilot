@@ -218,6 +218,50 @@ async fn drives_the_windowed_demo_in_a_private_session() {
     assert_no_leaks(&pilot, inside, &dir).await;
 }
 
+/// A kit Select row is found by the same role-and-name target as in headless mode.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_kit_select_row_is_clicked_by_role_and_name() {
+    if !session_tests(Network::None) {
+        return;
+    }
+    let pilot = Pilot::start(Some(&config())).await;
+    let launched = pilot.ok("launch", launch("none")).await;
+    let dir = launch_dir(&launched);
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["count"]}}))
+        .await;
+    // The plain Select is the demo's bottom-most ComboBox; open it at its centre.
+    let combo = tree["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["role"] == json!("ComboBox"))
+        .max_by(|a, b| {
+            let y = |n: &Value| n["bounds"]["y"].as_f64().unwrap();
+            y(a).total_cmp(&y(b))
+        })
+        .unwrap_or_else(|| panic!("no ComboBox: {tree}"))
+        .clone();
+    let b = &combo["bounds"];
+    let centre = |at: &str, len: &str| b[at].as_f64().unwrap() + b[len].as_f64().unwrap() / 2.;
+    pilot
+        .ok(
+            "click",
+            json!({"target": {"x": centre("x", "w"), "y": centre("y", "h")}}),
+        )
+        .await;
+    let row = json!({"role": "ListItem", "name": "green"});
+    pilot
+        .ok("wait", json!({"target": row, "timeout_ms": 5000}))
+        .await;
+    let clicked = pilot.ok("click", json!({"target": row})).await;
+    assert_eq!(clicked["clicked"]["name"], json!("green"), "{clicked}");
+    assert_eq!(clicked["clicked"]["role"], json!("ListItem"), "{clicked}");
+    let inside = descendants(pilot.server_pid);
+    pilot.ok("close", json!({})).await;
+    assert_no_leaks(&pilot, inside, &dir).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_launch_names_the_apps_pid_on_the_host() {
     if !session_tests(Network::None) {
