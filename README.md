@@ -37,7 +37,7 @@ The headless tree lists the elements an app registers for tests. Since gpui-kit 
 {"target": {"role": "ListItem", "name": "green"}}
 ```
 
-The row's own id is the kit's internal index form and may change between kit versions, so do not target it. The tree also lists `ListItem` rows nobody registers, such as kit `Breadcrumb` items or an app's own `div().id(..).role(Role::ListItem)` rows without `.test_support()`, which it reads from GPUI's accessibility tree:
+The row's own id is the kit's internal index form and may change between kit versions, so do not target it. The tree also lists `ListItem` rows nobody registers, such as non-clickable kit `Breadcrumb` items or an app's own `div().id(..).role(Role::ListItem)` rows without `.test_support()`, which it reads from GPUI's accessibility tree:
 
 - **Ids:** each such row's path ends in `a11y-listitem-<n>`, numbered in drawn order. When its list has no registered id, the path also has an `a11y-list-<k>` segment before that. Pass the whole path as an `id` target to click one.
 - **Lifetime:** an id is valid for the tree that showed it; scrolling or filtering renumbers the rows.

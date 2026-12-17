@@ -529,36 +529,58 @@ fn registered_select_rows_are_not_listed_twice() {
 }
 
 /// A window placed away from the screen's corner still reports its shown a11y-only rows as
-/// visible, since row bounds are relative to the window's content.
+/// visible, since row bounds are relative to the window's content, and one is clicked by its
+/// whole synthetic path.
 #[test]
 fn a11y_rows_are_visible_in_a_window_placed_off_the_corner() {
-    let rows = with_demo_placed(640., 400., point(px(200.), px(400.)), |mut h| async move {
-        h.demo.update(&mut h.cx, |demo, cx| {
-            demo.configure(&["--a11y-rows".to_string()]);
-            cx.notify();
+    let (rows, clicked) =
+        with_demo_placed(640., 400., point(px(200.), px(400.)), |mut h| async move {
+            h.demo.update(&mut h.cx, |demo, cx| {
+                demo.configure(&["--a11y-rows".to_string()]);
+                cx.notify();
+            });
+            first_frame(&h).await;
+            let pilot = Pilot::new(h.platform.clone());
+            let nodes = tree_nodes(pilot.handle(whole_tree(), &mut h.cx).await);
+            let rows: Vec<_> = nodes
+                .iter()
+                .filter(|n| {
+                    str_path(n)
+                        .last()
+                        .is_some_and(|s| s.starts_with("a11y-listitem-"))
+                })
+                .map(|n| (n.path.clone(), n.visible))
+                .collect();
+            let second = rows
+                .get(1)
+                .map(|(path, _)| path.clone())
+                .unwrap_or_default();
+            let click = Request::Click {
+                target: Target::Id { id: second },
+                button: MouseButton::Left,
+                count: 1,
+                modifiers: Vec::new(),
+                timeout_ms: 1000,
+                settle_ms: 2000,
+            };
+            (rows, pilot.handle(click, &mut h.cx).await)
         });
-        first_frame(&h).await;
-        let pilot = Pilot::new(h.platform.clone());
-        tree_nodes(pilot.handle(whole_tree(), &mut h.cx).await)
-            .into_iter()
-            .filter(|n| {
-                str_path(n)
-                    .last()
-                    .is_some_and(|s| s.starts_with("a11y-listitem-"))
-            })
-            .map(|n| (str_path(&n), n.visible))
-            .collect::<Vec<_>>()
-    });
-    let last: Vec<_> = rows
+    let tails: Vec<Vec<Segment>> = rows
         .iter()
-        .map(|(path, _)| path.last().cloned().unwrap_or_default())
+        .map(|(path, _)| path[path.len().saturating_sub(2)..].to_vec())
         .collect();
-    assert_eq!(
-        last,
-        ["a11y-listitem-1", "a11y-listitem-2", "a11y-listitem-3"],
-        "{rows:?}"
-    );
+    let tail = |n: u32| {
+        vec![
+            Segment::Str("a11y-list-1".into()),
+            Segment::Str(format!("a11y-listitem-{n}")),
+        ]
+    };
+    assert_eq!(tails, [tail(1), tail(2), tail(3)], "{rows:?}");
     assert!(rows.iter().all(|(_, visible)| *visible), "{rows:?}");
+    let Outcome::Ok(Reply::Click { clicked, .. }) = clicked else {
+        panic!("click: {clicked:?}");
+    };
+    assert_eq!(clicked.path.last(), tail(2).last(), "{clicked:?}");
 }
 
 fn tree_settle(outcome: Outcome) -> (Option<bool>, Option<u64>) {

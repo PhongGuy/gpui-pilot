@@ -1,5 +1,6 @@
 //! A plain kit Select inside a kit Dialog: its rows, registered by the kit with their names,
-//! are ranked above the dialog host, so a row clicked by role and name is not occluded by it.
+//! lie inside the dialog's path and are ranked above the dialog host, so a row clicked by role
+//! and name is not occluded by it.
 
 mod common;
 
@@ -99,7 +100,8 @@ fn a_plain_selects_row_in_a_dialog_is_clicked_by_role_and_name() {
         });
         (rows, dialog, clicked, chosen)
     });
-    // Snapshots come in no paint order, so compare the names as a set.
+    // `observe` returns snapshots unordered (a `tree` reply is in reading order), so compare
+    // the names as a set.
     let mut names: Vec<_> = rows.iter().map(|(_, name, _)| name.as_deref()).collect();
     names.sort_unstable();
     assert_eq!(
@@ -114,6 +116,10 @@ fn a_plain_selects_row_in_a_dialog_is_clicked_by_role_and_name() {
         assert!(
             rank > dialog_rank,
             "row {path:?} ranks {rank}, the dialog {dialog_rank} at {dialog_path:?}"
+        );
+        assert!(
+            path.starts_with(&dialog_path),
+            "row {path:?} lies outside the dialog {dialog_path:?}"
         );
     }
     assert!(
