@@ -87,6 +87,24 @@ impl Layering {
     }
 }
 
+/// Sets each element's `description` from the tree node at exactly its path, `None` without
+/// one. Never from an ancestor: a Button's tooltip is not its label child's description.
+pub fn describe(update: &TreeUpdate, observed: &mut [Observed]) {
+    let nodes: HashMap<NodeId, &Node> = update.nodes.iter().map(|(id, n)| (*id, n)).collect();
+    for o in observed {
+        o.description = nodes
+            .get(&node_id(&o.path))
+            .and_then(|node| description_of(node));
+    }
+}
+
+/// A node's accessibility description; an empty one reads as none.
+fn description_of(node: &Node) -> Option<String> {
+    node.description()
+        .filter(|d| !d.is_empty())
+        .map(str::to_owned)
+}
+
 /// Kit ListItem rows that GPUI's accessibility tree carries but no observed path reaches,
 /// as observed rows under synthetic `a11y-list-<k>` / `a11y-listitem-<n>` segments.
 ///
@@ -149,6 +167,7 @@ pub fn a11y_only(
                 .is_none_or(|r| logical(r, scale).contains(&centre));
             let mut row = Observed::new(path, area);
             row.role = Some(Role::ListItem);
+            row.description = description_of(node);
             row.selected = node.is_selected();
             row.visible = node.bounds().is_some() && in_group && window.contains(&centre);
             row.layer = layering.of(id);
@@ -195,10 +214,7 @@ pub fn authored(
         let mut row = Observed::new(path, area);
         row.role = Some(node.role());
         row.label = node.label().map(str::to_owned);
-        row.description = node
-            .description()
-            .filter(|d| !d.is_empty())
-            .map(str::to_owned);
+        row.description = description_of(node);
         row.selected = node.is_selected();
         row.visible = node.bounds().is_some()
             && parent_area.is_none_or(|p| p.contains(&centre))
@@ -254,6 +270,7 @@ pub fn live(
         row.role = Some(node.role());
         row.label = node.label().map(str::to_owned);
         row.value = node.value().map(str::to_owned);
+        row.description = description_of(node);
         row.visible = node.bounds().is_some() && in_parent && window.contains(&centre);
         row.layer = layering.of(id);
         rows.push(row);
@@ -1137,6 +1154,59 @@ mod tests {
         assert_eq!(found[0].value.as_deref(), Some("Saved 3 files"));
         assert_eq!(found[1].label.as_deref(), Some("Failed"));
         assert!(found.iter().all(|row| row.visible && row.layer.is_some()));
+    }
+
+    #[test]
+    fn describe_gives_a_description_to_its_exact_row_only() {
+        let button = path(&["main", "send"]);
+        let child = path(&["main", "send", "label"]);
+        let blank = path(&["main", "blank"]);
+        let mut described = Node::new(Role::Button);
+        described.set_description("Type a name first");
+        let mut empty = Node::new(Role::Button);
+        empty.set_description("");
+        let update = tree(
+            vec![node_id(&button), node_id(&blank)],
+            vec![(node_id(&button), described), (node_id(&blank), empty)],
+        );
+        let area = Bounds::default();
+        let mut seen = vec![
+            Observed::new(button, area),
+            Observed::new(child, area),
+            Observed::new(blank, area),
+            Observed::new(path(&["nowhere"]), area),
+        ];
+        describe(&update, &mut seen);
+        let found: Vec<_> = seen.iter().map(|o| o.description.as_deref()).collect();
+        assert_eq!(found, [Some("Type a name first"), None, None, None]);
+    }
+
+    #[test]
+    fn list_and_live_rows_carry_their_description() {
+        let list = NodeId(100);
+        let mut row = item(rect(0., 0., 200., 20.));
+        row.set_description("First of two");
+        let mut region = status(Some(Live::Polite), "Saved", rect(0., 40., 200., 60.));
+        region.set_description("Save progress");
+        let update = tree(
+            vec![list, NodeId(7)],
+            vec![
+                (NodeId(101), row),
+                (
+                    list,
+                    group(Role::List, rect(0., 0., 200., 40.), vec![NodeId(101)]),
+                ),
+                (NodeId(7), region),
+            ],
+        );
+        assert_eq!(
+            rows(&update, &[], 1.0)[0].description.as_deref(),
+            Some("First of two")
+        );
+        assert_eq!(
+            live_rows(&update, &[])[0].description.as_deref(),
+            Some("Save progress")
+        );
     }
 
     #[test]

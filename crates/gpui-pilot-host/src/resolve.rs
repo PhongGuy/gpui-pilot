@@ -34,7 +34,7 @@ pub struct Observed {
     pub path: Vec<ElementId>,
     pub role: Option<Role>,
     pub label: Option<String>,
-    /// Set only on authored canvas rows; element rows never carry one.
+    /// The node's accessibility description, set only while the executor reads a tree.
     pub description: Option<String>,
     pub value: Option<String>,
     pub bounds: Bounds<Pixels>,
