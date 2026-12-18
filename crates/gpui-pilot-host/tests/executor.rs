@@ -754,3 +754,90 @@ fn a_password_textarea_is_masked() {
         "{typed:?}"
     );
 }
+
+/// A row with role Status and `name`, as an agent targets a kit LiveRegion.
+fn status(name: &str) -> Target {
+    Target::Role {
+        role: "Status".into(),
+        name: name.into(),
+        nth: None,
+    }
+}
+
+fn click_id(name: &str) -> Request {
+    Request::Click {
+        target: id(name),
+        button: MouseButton::Left,
+        count: 1,
+        modifiers: Vec::new(),
+        timeout_ms: 1000,
+        settle_ms: 2000,
+    }
+}
+
+/// A kit LiveRegion registers no snapshot, so headless lists it from GPUI's a11y tree under
+/// its registered box, and a wait on its role and text sees the text come and go.
+#[test]
+fn a_live_region_is_listed_and_waited_on_by_role_and_name() {
+    let (nodes, shown, gone) = with_demo(640., 400., 1.0, |mut h| async move {
+        h.demo.update(&mut h.cx, |demo, cx| {
+            demo.configure(&["--live-region".to_string()]);
+            cx.notify();
+        });
+        first_frame(&h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let set = pilot.handle(click_id("live-set"), &mut h.cx).await;
+        assert!(matches!(set, Outcome::Ok(Reply::Click { .. })), "{set:?}");
+        let wait = |until| Request::Wait {
+            until,
+            timeout_ms: 1000,
+        };
+        let shown = pilot
+            .handle(
+                wait(gpui_pilot_protocol::WaitUntil::Visible(status(
+                    "Saved 3 files",
+                ))),
+                &mut h.cx,
+            )
+            .await;
+        let nodes = tree_nodes(pilot.handle(whole_tree(), &mut h.cx).await);
+        let clear = pilot.handle(click_id("live-clear"), &mut h.cx).await;
+        assert!(
+            matches!(clear, Outcome::Ok(Reply::Click { .. })),
+            "{clear:?}"
+        );
+        let gone = pilot
+            .handle(
+                wait(gpui_pilot_protocol::WaitUntil::Gone(status(
+                    "Saved 3 files",
+                ))),
+                &mut h.cx,
+            )
+            .await;
+        (nodes, shown, gone)
+    });
+    assert!(
+        matches!(shown, Outcome::Ok(Reply::Wait { node: Some(_), .. })),
+        "{shown:?}"
+    );
+    assert!(matches!(gone, Outcome::Ok(Reply::Wait { .. })), "{gone:?}");
+    let row = nodes
+        .iter()
+        .find(|n| str_path(n).last().is_some_and(|s| s == "a11y-live-1"))
+        .unwrap_or_else(|| panic!("no live row: {nodes:#?}"));
+    let path = str_path(row);
+    assert_eq!(
+        &path[path.len() - 2..],
+        ["live-box", "a11y-live-1"],
+        "{row:?}"
+    );
+    assert_eq!(
+        (
+            row.role.as_deref(),
+            row.name.as_deref(),
+            row.value.as_deref()
+        ),
+        (Some("Status"), Some("Saved 3 files"), Some("Saved 3 files"))
+    );
+    assert!(row.visible, "{row:?}");
+}

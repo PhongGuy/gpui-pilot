@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::base::Root;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -269,6 +270,11 @@ pub struct DemoView {
     /// On `--a11y-rows`, the window shows only `ar-list`, an unregistered list of three
     /// unregistered ListItem rows that only GPUI's accessibility tree carries.
     pub a11y_rows: bool,
+    /// On `--live-region`, the window shows only `live-box` holding a kit LiveRegion with
+    /// `live_text`, and `live-set` / `live-clear` buttons that set it to `Saved 3 files` or empty.
+    pub live_region: bool,
+    /// The LiveRegion's current text; empty gives its node no name or value.
+    pub live_text: String,
     pub dialog_select: Entity<SelectState<Vec<gpui_kit::SharedString>>>,
     ctx_focus: gpui_kit::FocusHandle,
     focus_ctx_pending: bool,
@@ -572,6 +578,8 @@ impl DemoView {
             dlg_b_clicks: 0,
             select_in_dialog: false,
             a11y_rows: false,
+            live_region: false,
+            live_text: String::new(),
             dialog_select: cx.new(|cx| {
                 SelectState::new(
                     vec!["red".into(), "green".into(), "blue".into()],
@@ -680,6 +688,9 @@ impl DemoView {
         }
         if args.iter().any(|arg| arg == "--a11y-rows") {
             self.a11y_rows = true;
+        }
+        if args.iter().any(|arg| arg == "--live-region") {
+            self.live_region = true;
         }
         if args.iter().any(|arg| arg == "--context-menu") {
             self.context_menu = true;
@@ -1367,6 +1378,9 @@ impl Render for DemoView {
         }
         if self.a11y_rows {
             return self.a11y_rows_fixture().into_any_element();
+        }
+        if self.live_region {
+            return self.live_region_fixture(cx).into_any_element();
         }
         if self.board {
             return self.board_fixture(window, cx).into_any_element();
@@ -2067,6 +2081,40 @@ impl DemoView {
                 }),
             ),
         )
+    }
+
+    /// The `--live-region` layout: a registered box around a kit LiveRegion, which registers no
+    /// snapshot itself, and the buttons that change its text.
+    fn live_region_fixture(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let set = |text: &'static str| {
+            cx.listener(move |view: &mut Self, _, _, cx| {
+                view.live_text = text.into();
+                cx.notify();
+            })
+        };
+        v_flex()
+            .size_full()
+            .p(px(8.))
+            .child(
+                div()
+                    .id("live-box")
+                    .test_support()
+                    .role(Role::Group)
+                    .w(px(240.))
+                    .child(LiveRegion::new("live-status", self.live_text.clone()).h(px(28.))),
+            )
+            .child(
+                Button::new("live-set")
+                    .accessibility_id("live-set")
+                    .label("Set")
+                    .on_click(set("Saved 3 files")),
+            )
+            .child(
+                Button::new("live-clear")
+                    .accessibility_id("live-clear")
+                    .label("Clear")
+                    .on_click(set("")),
+            )
     }
 
     /// The `--enter-form` layout: `line`, whose Enter presses are counted and move focus to

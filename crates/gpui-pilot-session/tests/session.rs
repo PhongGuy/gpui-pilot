@@ -576,6 +576,60 @@ fn inner_tree() {
 }
 
 #[test]
+fn the_tree_lists_a_live_region_as_a_status_bar_named_by_its_text() {
+    outer("inner_live_region", "live region ok");
+}
+
+#[test]
+#[ignore = "runs inside the sandbox through the_tree_lists_a_live_region_as_a_status_bar_named_by_its_text"]
+fn inner_live_region() {
+    if !inner() {
+        return;
+    }
+    let mut session = Session::start(OUTPUT).unwrap();
+    let demo = Demo::spawn_args(&["--live-region"]);
+    session
+        .wait_window(demo.pid(), Duration::from_secs(15))
+        .unwrap();
+    session
+        .place(demo.pid(), Rect::new(0., 0., 800., 600.))
+        .unwrap();
+    let nodes = settled_tree(&mut session, demo.pid(), |nodes| {
+        nodes.iter().any(|n| n.id.as_deref() == Some("live-set"))
+    });
+    let set = &nodes
+        .iter()
+        .find(|n| n.id.as_deref() == Some("live-set"))
+        .unwrap()
+        .bounds;
+    session
+        .click(
+            demo.pid(),
+            (set.x + set.w / 2., set.y + set.h / 2.),
+            MouseButton::Left,
+            1,
+            &[],
+        )
+        .unwrap();
+    let nodes = settled_tree(&mut session, demo.pid(), |nodes| {
+        nodes
+            .iter()
+            .any(|n| n.name.as_deref() == Some("Saved 3 files"))
+    });
+    let region = nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("Saved 3 files"))
+        .unwrap();
+    assert_eq!(
+        (region.role.as_deref(), region.value.as_deref()),
+        (Some("StatusBar"), None),
+        "{region:#?}"
+    );
+    assert!(region.visible, "{region:#?}");
+    println!("live region ok");
+}
+
+#[test]
 fn eis_clicks_and_types_off_origin_at_scale_one_and_a_half() {
     outer("inner_gate", "gate ok");
 }

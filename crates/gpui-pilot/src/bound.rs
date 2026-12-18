@@ -1,5 +1,5 @@
-//! Keeps element text in tool results bounded: a long `value` or `description` is cut to its
-//! head and tail with its length beside it, and `tree` can ask for a slice of one element's value.
+//! Keeps element text in tool results bounded: a long `name`, `value` or `description` is cut to
+//! its head and tail with its length beside it, and `tree` can ask for a slice of one element's value.
 
 use serde_json::Value;
 
@@ -12,7 +12,7 @@ pub(crate) const VALUE_KEEP_CHARS: usize = 400;
 /// The longest slice `tree`'s `value_slice` may ask for, in characters.
 pub(crate) const MAX_SLICE_CHARS: u64 = 65_536;
 
-/// Cuts every node value and description in `reply` longer than the cap. A node is any object
+/// Cuts every node name, value and description in `reply` longer than the cap. A node is any object
 /// with an array `path` and an object `bounds`; a field whose `<field>_chars` is already present
 /// (a slice) is left as it is.
 pub(crate) fn bound_values(reply: &mut Value) {
@@ -20,7 +20,7 @@ pub(crate) fn bound_values(reply: &mut Value) {
         Value::Array(items) => items.iter_mut().for_each(bound_values),
         Value::Object(fields) => {
             if is_node(fields) {
-                for field in ["value", "description"] {
+                for field in ["name", "value", "description"] {
                     if !fields.contains_key(&format!("{field}_chars")) {
                         cut(fields, field);
                     }
@@ -171,6 +171,19 @@ mod tests {
         assert_eq!(node["value_chars"], json!(3_000_000));
         assert_eq!(node["description_chars"], json!(VALUE_CAP_CHARS + 1));
         assert_eq!(node["description_cut"], json!(true));
+    }
+
+    #[test]
+    fn a_long_name_is_cut_with_its_length() {
+        let text = "n".repeat(VALUE_CAP_CHARS + 1);
+        let mut reply = json!({"nodes": [{"path": ["box", "a11y-live-1"], "name": text,
+            "bounds": {"x": 0, "y": 0, "w": 1, "h": 1}, "visible": true, "depth": 1}]});
+        bound_values(&mut reply);
+        let node = &reply["nodes"][0];
+        let kept = node["name"].as_str().unwrap().chars().count();
+        assert_eq!(kept, 2 * VALUE_KEEP_CHARS + 1);
+        assert_eq!(node["name_chars"], json!(VALUE_CAP_CHARS + 1));
+        assert_eq!(node["name_cut"], json!(true));
     }
 
     #[test]
