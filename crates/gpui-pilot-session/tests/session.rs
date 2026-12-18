@@ -630,6 +630,53 @@ fn inner_live_region() {
 }
 
 #[test]
+fn a_disabled_button_reports_its_tooltip_as_its_description() {
+    outer("inner_description", "description ok");
+}
+
+#[test]
+#[ignore = "runs inside the sandbox through a_disabled_button_reports_its_tooltip_as_its_description"]
+fn inner_description() {
+    if !inner() {
+        return;
+    }
+    let mut session = Session::start(OUTPUT).unwrap();
+    let demo = Demo::spawn();
+    session
+        .wait_window(demo.pid(), Duration::from_secs(15))
+        .unwrap();
+    session
+        .place(demo.pid(), Rect::new(0., 0., 800., 600.))
+        .unwrap();
+    let nodes = settled_tree(&mut session, demo.pid(), |nodes| {
+        nodes.iter().any(|n| n.id.as_deref() == Some("send"))
+    });
+    let by_id = |id: &str| nodes.iter().find(|n| n.id.as_deref() == Some(id)).unwrap();
+    // The same description headless reports, read from the cache walk.
+    let send = by_id("send");
+    assert_eq!(
+        (send.description.as_deref(), send.disabled),
+        (Some("Type a name first"), Some(true)),
+        "{send:#?}"
+    );
+    let about = by_id("about");
+    assert_eq!(
+        (about.name.as_deref(), about.description.as_deref()),
+        (Some("About"), None),
+        "{about:#?}"
+    );
+    // The per-node fallback reads it too.
+    let (old, walked) = session.tree_walked(demo.pid(), true).unwrap();
+    assert_eq!(walked, Walked::Fallback);
+    let send = old
+        .iter()
+        .find(|n| n.id.as_deref() == Some("send"))
+        .unwrap();
+    assert_eq!(send.description.as_deref(), Some("Type a name first"));
+    println!("description ok");
+}
+
+#[test]
 fn eis_clicks_and_types_off_origin_at_scale_one_and_a_half() {
     outer("inner_gate", "gate ok");
 }
