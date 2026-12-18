@@ -43,6 +43,14 @@ The row's own id is the kit's internal index form and may change between kit ver
 - **Lifetime:** an id is valid for the tree that showed it; scrolling or filtering renumbers the rows.
 - **Names:** these rows carry no names. A registered row always takes precedence, so a row is never listed twice.
 
+It lists live regions the same way: a kit `LiveRegion`, or any element GPUI marks polite or assertive, registers nothing, so the headless tree reads it from GPUI's accessibility tree. Its path is the nearest registered ancestor's path plus `a11y-live-<n>`, numbered in drawn order under that ancestor, and like the rows above it is valid only for the tree that showed it. It keeps its own role (`Status` for a kit `LiveRegion`) and carries its text as both name and value; empty text gives neither. Pass its role and text as a `wait` target to wait for the text to appear, or add `"gone": true` to wait for it to go:
+
+```json
+{"target": {"role": "Status", "name": "Saved 3 files"}}
+```
+
+Session mode reads the region through AT-SPI as role `StatusBar`, with its text as the name and no value, so target `{"role": "StatusBar", "name": "Saved 3 files"}` there.
+
 It also lists canvas shapes: the synthetic accessibility leaves an app publishes for what it draws on a canvas, such as the boxes of a diagram. GPUI only knows what an element tree says, so the app pushes one leaf per shape, bottom to top, from a div that has an id and a role:
 
 ```rust
@@ -319,7 +327,7 @@ Actions wait for the target to be actionable (`timeout_ms`), then for the app to
 | Tool | What it does |
 | --- | --- |
 | `launch` | Build and start the configured app in `headless` or `session` mode, with window size, scale, `args`, `env`, network, `host_ports`, `refresh_hz`, `keep_data`, `project_dir` (a git worktree to launch from) and `appearance` (headless: `light` or `dark`, default `dark`). Since v0.15.6 a width or height outside 64 to 8192, a scale outside 0.5 to 4, or a longer side over 8192 device pixels at that scale is refused with `InvalidArgument`. The reply's `pid` is the app's pid as the host or sandbox sees it; `host_pid` is its pid on the server's machine (equal to `pid` headless, and left out in session mode when it cannot be found). |
-| `tree` | List the elements, including canvas shapes an app publishes, with their paths, roles, names, values, states and bounds, optionally only `within` one element. In headless mode a canvas shape carries `description` when the app set one (since v0.15.7); element rows and session mode carry none. A value or description over 2000 characters is cut to its first and last 400, with `value_chars`/`value_cut` or `description_chars`/`description_cut` beside it; `max_chars` shortens long runs of similar rows. The reply says whether the app settled first (`settled`) and how long that took (`settle_elapsed_ms`). |
+| `tree` | List the elements, including canvas shapes an app publishes and live regions, with their paths, roles, names, values, states and bounds, optionally only `within` one element. In headless mode a canvas shape carries `description` when the app set one (since v0.15.7); element rows and session mode carry none. A name, value or description over 2000 characters is cut to its first and last 400, with `name_chars`/`name_cut`, `value_chars`/`value_cut` or `description_chars`/`description_cut` beside it; `max_chars` shortens long runs of similar rows. The reply says whether the app settled first (`settled`) and how long that took (`settle_elapsed_ms`). |
 | `screenshot` | Capture the window, or one element, as a PNG. |
 | `click` | Click an element or point, with a button, a click count (1 to 3) and held modifiers. |
 | `type` | Type text, optionally clicking a target first; `redact: true` keeps the text out of replies, as does typing into a focused input the app masks (`masked: true`). A focused multi-line input holding over 1 MiB also reads as masked, because the kit gives it no accessible value; `tree`'s `value_slice` cannot read such an input either, so read a file that large from disk. Text over 40 characters goes out in pieces of 40 (41 when a piece would end inside a CRLF), each with its own deadline, and a failure carries `typed`, a lower bound on the characters typed. A line break presses Enter in both backends (headless from v0.15.10); for verbatim multi-line text, set it with `clipboard` and press the paste key. In session mode a tab presses Tab, which moves focus as the key does. |
