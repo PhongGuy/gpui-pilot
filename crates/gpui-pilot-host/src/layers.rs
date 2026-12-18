@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
-use gpui_kit::accesskit::{Node, NodeId, Rect, Role, TreeUpdate};
+use gpui_kit::accesskit::{Live, Node, NodeId, Rect, Role, TreeUpdate};
 use gpui_kit::{Bounds, ElementId, Pixels, bounds, point, px, size};
 use rustc_hash::FxHasher;
 
@@ -206,6 +206,54 @@ pub fn authored(
         row.layer = layering.of(id);
         let clip = parent_area.map_or(window, |p| p.intersect(&window));
         row.authored = Some(Authored::new(parent, clip));
+        rows.push(row);
+    });
+    rows
+}
+
+/// Live regions (polite or assertive) no observed path reaches, as rows under the nearest known
+/// ancestor's path plus `a11y-live-<n>`, `n` counting that ancestor's live rows in pre-order.
+///
+/// A kit LiveRegion registers no snapshot, so this is the only way it is listed. An authored
+/// leaf is left to [`authored`]. `scale` and `window` are as for [`a11y_only`].
+pub fn live(
+    update: &TreeUpdate,
+    layering: &Layering,
+    observed: &[Observed],
+    scale: f32,
+    window: Bounds<Pixels>,
+) -> Vec<Observed> {
+    let known = known_paths(observed);
+    let nodes: HashMap<NodeId, &Node> = update.nodes.iter().map(|(id, n)| (*id, n)).collect();
+    let mut under: HashMap<Option<NodeId>, usize> = HashMap::new();
+    let mut rows = Vec::new();
+    walk(update, &nodes, &known, |id, node, parent, anchor| {
+        if !matches!(node.live(), Some(Live::Polite | Live::Assertive))
+            || known.contains_key(&id)
+            || is_authored(node, id, &known)
+        {
+            return;
+        }
+        let n = under.entry(anchor).or_default();
+        *n += 1;
+        let mut path = anchor
+            .and_then(|a| known.get(&a))
+            .map_or_else(Vec::new, |p| p.to_vec());
+        path.push(ElementId::Name(format!("a11y-live-{n}").into()));
+        let area = node
+            .bounds()
+            .map_or_else(Bounds::default, |r| logical(r, scale));
+        let centre = area.center();
+        let in_parent = parent
+            .and_then(|p| nodes.get(&p))
+            .and_then(|p| p.bounds())
+            .is_none_or(|r| logical(r, scale).contains(&centre));
+        let mut row = Observed::new(path, area);
+        row.role = Some(node.role());
+        row.label = node.label().map(str::to_owned);
+        row.value = node.value().map(str::to_owned);
+        row.visible = node.bounds().is_some() && in_parent && window.contains(&centre);
+        row.layer = layering.of(id);
         rows.push(row);
     });
     rows
@@ -1027,5 +1075,142 @@ mod tests {
             names(&rows(&update, &[], 1.0)),
             [vec!["a11y-list-2".to_string(), "a11y-listitem-1".into()]]
         );
+    }
+
+    /// A Status node as a kit LiveRegion writes it: text as both label and value, none if empty.
+    fn status(live: Option<Live>, text: &str, r: Rect) -> Node {
+        let mut node = Node::new(Role::Status);
+        node.set_bounds(r);
+        if let Some(live) = live {
+            node.set_live(live);
+        }
+        if !text.is_empty() {
+            node.set_label(text);
+            node.set_value(text);
+        }
+        node
+    }
+
+    fn live_rows(update: &TreeUpdate, observed: &[Observed]) -> Vec<Observed> {
+        let layering = Layering::from_update(update);
+        live(update, &layering, observed, 1.0, screen())
+    }
+
+    #[test]
+    fn a_live_status_under_a_known_box_becomes_a_row_with_its_text() {
+        let known = Observed::new(path(&["live-box"]), Bounds::default());
+        let boxed = node_id(&known.path);
+        let (polite, assertive) = (NodeId(7), NodeId(8));
+        let update = tree(
+            vec![boxed],
+            vec![
+                (
+                    boxed,
+                    group(
+                        Role::Group,
+                        rect(0., 0., 200., 40.),
+                        vec![polite, assertive],
+                    ),
+                ),
+                (
+                    polite,
+                    status(Some(Live::Polite), "Saved 3 files", rect(0., 0., 200., 20.)),
+                ),
+                (
+                    assertive,
+                    status(Some(Live::Assertive), "Failed", rect(0., 20., 200., 40.)),
+                ),
+            ],
+        );
+        let found = live_rows(&update, &[known]);
+        assert_eq!(
+            names(&found),
+            [
+                vec!["live-box".to_string(), "a11y-live-1".into()],
+                vec!["live-box".to_string(), "a11y-live-2".into()],
+            ]
+        );
+        assert_eq!(found[0].role, Some(Role::Status));
+        assert_eq!(found[0].label.as_deref(), Some("Saved 3 files"));
+        assert_eq!(found[0].value.as_deref(), Some("Saved 3 files"));
+        assert_eq!(found[1].label.as_deref(), Some("Failed"));
+        assert!(found.iter().all(|row| row.visible && row.layer.is_some()));
+    }
+
+    #[test]
+    fn a_status_that_is_not_live_gives_no_row() {
+        let update = tree(
+            vec![NodeId(7), NodeId(8)],
+            vec![
+                (NodeId(7), status(None, "Ready", rect(0., 0., 200., 20.))),
+                (
+                    NodeId(8),
+                    status(Some(Live::Off), "Ready", rect(0., 20., 200., 40.)),
+                ),
+            ],
+        );
+        assert!(live_rows(&update, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_live_node_a_snapshot_reaches_gives_no_row() {
+        let known = Observed::new(path(&["status"]), Bounds::default());
+        let id = node_id(&known.path);
+        let update = tree(
+            vec![id],
+            vec![(id, status(Some(Live::Polite), "Ok", rect(0., 0., 9., 9.)))],
+        );
+        assert!(live_rows(&update, &[known]).is_empty());
+    }
+
+    #[test]
+    fn an_authored_live_leaf_is_left_to_the_authored_pass() {
+        let mut shape = status(Some(Live::Polite), "Moved", rect(0., 0., 9., 9.));
+        shape.set_author_id("piece-1");
+        let update = tree(vec![NodeId(7)], vec![(NodeId(7), shape)]);
+        assert!(live_rows(&update, &[]).is_empty());
+    }
+
+    #[test]
+    fn an_empty_live_region_is_a_row_without_name_or_value() {
+        let update = tree(
+            vec![NodeId(7)],
+            vec![(
+                NodeId(7),
+                status(Some(Live::Polite), "", rect(0., 0., 9., 9.)),
+            )],
+        );
+        let found = live_rows(&update, &[]);
+        assert_eq!(names(&found), [vec!["a11y-live-1".to_string()]]);
+        assert_eq!((&found[0].label, &found[0].value), (&None, &None));
+    }
+
+    #[test]
+    fn a_live_row_outside_its_parent_or_the_window_is_not_visible() {
+        let update = tree(
+            vec![NodeId(100)],
+            vec![
+                (
+                    NodeId(100),
+                    group(
+                        Role::Group,
+                        rect(0., 0., 100., 100.),
+                        vec![NodeId(7), NodeId(8)],
+                    ),
+                ),
+                (
+                    NodeId(7),
+                    status(Some(Live::Polite), "Out", rect(150., 0., 200., 20.)),
+                ),
+                (NodeId(8), {
+                    let mut n = Node::new(Role::Status);
+                    n.set_live(Live::Polite);
+                    n
+                }),
+            ],
+        );
+        let found = live_rows(&update, &[]);
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|row| !row.visible), "{found:?}");
     }
 }
