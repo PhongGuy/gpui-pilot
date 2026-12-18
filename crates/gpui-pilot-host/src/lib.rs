@@ -25,7 +25,7 @@ pub use input::{
     drag_move, drag_path, drag_press, drag_release, hover_events, notch_events, parse_keys,
     scroll_events, text_keystrokes,
 };
-pub use layers::{Layer, Layering, a11y_only, authored, live, node_id};
+pub use layers::{Layer, Layering, a11y_only, authored, describe, live, node_id};
 pub use platform::{PathPrompt, PilotPlatform, PromptAnswered, Recorded};
 pub use resolve::{
     Actionable, Authored, Observed, Resolved, actionable, focused_input_masked, observe, resolve,

@@ -22,6 +22,8 @@ const UNKNOWN_OBJECT: &str = "org.freedesktop.DBus.Error.UnknownObject";
 const NO_REPLY: &str = "org.freedesktop.DBus.Error.NoReply";
 const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
 const UNKNOWN_INTERFACE: &str = "org.freedesktop.DBus.Error.UnknownInterface";
+const UNKNOWN_PROPERTY: &str = "org.freedesktop.DBus.Error.UnknownProperty";
+const INVALID_ARGS: &str = "org.freedesktop.DBus.Error.InvalidArgs";
 const SERVICE_UNKNOWN: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
 const NAME_HAS_NO_OWNER: &str = "org.freedesktop.DBus.Error.NameHasNoOwner";
 const CACHE_PATH: &str = "/org/a11y/atspi/cache";
@@ -147,16 +149,28 @@ async fn cached(
     Ok(Some(
         skip_vanished(answered)
             .into_iter()
-            .map(|(indices, (item, (id, extents)))| Raw {
-                indices,
-                id,
-                role: format!("{:?}", item.role),
-                name: item.short_name,
-                extents,
-                state: item.states,
-            })
+            .map(|(indices, (item, (id, extents)))| raw_from_item(indices, item, id, extents))
             .collect(),
     ))
+}
+
+/// A node from its cache item plus the id and extents read beside it. The AT-SPI cache item
+/// carries the name in `short_name` and the description in `name`.
+fn raw_from_item(
+    indices: Vec<u64>,
+    item: CacheItem,
+    id: String,
+    extents: Option<(i32, i32, i32, i32)>,
+) -> Raw {
+    Raw {
+        indices,
+        id,
+        role: format!("{:?}", item.role),
+        name: item.short_name,
+        description: item.name,
+        extents,
+        state: item.states,
+    }
 }
 
 /// One node's id and Window extents, both calls in flight together; `Ok(None)` when either
@@ -432,6 +446,29 @@ fn without_interface<T>(result: zbus::Result<T>) -> zbus::Result<Option<T>> {
     }
 }
 
+/// A fallback node's description, empty when the object cannot answer the property at all, so
+/// an app without one walks as before; a timeout or a vanished node still fails the read.
+fn optional_description(result: zbus::Result<String>) -> zbus::Result<String> {
+    match result {
+        Err(error) if missing(&error) || no_property(&error) => Ok(String::new()),
+        other => other,
+    }
+}
+
+/// True when `error` says the object has no such property, or refused the Get's arguments.
+fn no_property(error: &zbus::Error) -> bool {
+    match error {
+        zbus::Error::MethodError(name, ..) => {
+            matches!(name.as_str(), UNKNOWN_PROPERTY | INVALID_ARGS)
+        }
+        zbus::Error::FDO(error) => matches!(
+            **error,
+            zbus::fdo::Error::UnknownProperty(_) | zbus::fdo::Error::InvalidArgs(_)
+        ),
+        _ => false,
+    }
+}
+
 /// True when `error` says the object lacks the method or interface called.
 fn missing(error: &zbus::Error) -> bool {
     match error {
@@ -569,6 +606,7 @@ struct Raw {
     id: String,
     role: String,
     name: String,
+    description: String,
     extents: Option<(i32, i32, i32, i32)>,
     state: StateSet,
 }
@@ -590,6 +628,8 @@ fn read(
         id: accessible.accessible_id()?,
         role: format!("{:?}", accessible.get_role()?),
         name: accessible.name()?,
+        // The cache path costs no extra call for this; the fallback pays one per node.
+        description: optional_description(accessible.description())?,
         // A node without the Component interface is treated like the frame; any other failure,
         // a timeout above all, fails the walk instead of letting it limp on.
         extents: without_interface(component.get_extents(CoordType::Window))?,
@@ -623,6 +663,7 @@ impl Raw {
         node.id = Some(self.id).filter(|s| !s.is_empty());
         node.role = Some(self.role);
         node.name = Some(self.name).filter(|s| !s.is_empty());
+        node.description = Some(self.description).filter(|s| !s.is_empty());
         node.focused = Some(has(State::Focused));
         node.disabled = (!has(State::Enabled)).then_some(true);
         node.checked = has(State::Checkable).then(|| has(State::Checked));
@@ -671,6 +712,7 @@ mod tests {
             id: String::new(),
             role: "CheckBox".into(),
             name: "Agree".into(),
+            description: String::new(),
             extents,
             state: states.iter().collect(),
         }
@@ -1250,6 +1292,31 @@ mod tests {
         assert!(b.states.contains(State::Checkable));
     }
 
+    #[test]
+    fn a_cache_item_gives_its_short_name_as_name_and_its_name_as_description() {
+        let content = Rect::new(0., 0., 100., 100.);
+        let mut items = app_items();
+        items[3].short_name = "Send".into();
+        items[3].name = "Type a name first".into();
+        let node = raw_from_item(
+            vec![0, 0],
+            items.remove(3),
+            "send".into(),
+            Some((0, 0, 10, 10)),
+        )
+        .into_node(1.0, &content);
+        assert_eq!(
+            (node.name.as_deref(), node.description.as_deref()),
+            (Some("Send"), Some("Type a name first"))
+        );
+
+        let mut items = app_items();
+        items[3].name = String::new();
+        let node =
+            raw_from_item(vec![0, 0], items.remove(3), "x".into(), None).into_node(1.0, &content);
+        assert_eq!(node.description, None);
+    }
+
     fn returned<B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType>(
         body: &B,
     ) -> zbus::Result<zbus::Message> {
@@ -1278,6 +1345,26 @@ mod tests {
         assert!(
             cache_reply(returned(&())).unwrap().is_none(),
             "an empty body"
+        );
+    }
+
+    #[test]
+    fn a_description_the_object_cannot_answer_reads_as_empty_but_a_timeout_fails() {
+        let fdo = |e: zbus::fdo::Error| Err(zbus::Error::FDO(Box::new(e)));
+        for error in [
+            zbus::fdo::Error::UnknownProperty("Description".into()),
+            zbus::fdo::Error::InvalidArgs("Description".into()),
+            zbus::fdo::Error::UnknownInterface("i".into()),
+        ] {
+            assert_eq!(optional_description(fdo(error)).unwrap(), "");
+        }
+        assert_eq!(optional_description(Ok("Tip".into())).unwrap(), "Tip");
+        assert!(optional_description(fdo(zbus::fdo::Error::NoReply("n".into()))).is_err());
+        assert!(
+            optional_description(Err(zbus::Error::InputOutput(
+                std::io::Error::from(std::io::ErrorKind::TimedOut).into()
+            )))
+            .is_err()
         );
     }
 

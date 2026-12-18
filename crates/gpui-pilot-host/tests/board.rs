@@ -347,24 +347,47 @@ fn the_default_demo_lists_each_author_id_button_once() {
 }
 
 #[test]
-fn a_kit_button_with_a_tooltip_reports_no_description() {
-    let (nodes, a11y) = with_demo(640., 400., 1.0, |mut h| async move {
+fn a_labelled_kit_button_reports_its_tooltip_as_its_description() {
+    let nodes = with_demo(640., 400., 1.0, |mut h| async move {
         first_frame(&h).await;
         let pilot = Pilot::new(h.platform.clone());
-        let nodes = tree_nodes(&pilot, &mut h).await;
-        let window = h.pilot_window();
-        let tree = tree_of(&h, &window).await;
-        let a11y: Vec<String> = tree
-            .nodes
-            .iter()
-            .filter_map(|(_, n)| n.description().map(str::to_owned))
-            .collect();
-        (nodes, a11y)
+        tree_nodes(&pilot, &mut h).await
     });
-    // The kit Button puts its tooltip in the description; without it this guard tests nothing.
-    assert!(a11y.iter().any(|d| d == "Count"), "{a11y:?}");
-    assert_eq!(named(&nodes, "count").description, None);
-    assert!(nodes.iter().all(|n| n.description.is_none()));
+    // Reported verbatim even where it repeats the name.
+    assert_eq!(named(&nodes, "count").description.as_deref(), Some("Count"));
+    let send = named(&nodes, "send");
+    assert_eq!(send.disabled, Some(true));
+    assert_eq!(send.description.as_deref(), Some("Type a name first"));
+    // An icon-only Button is named by its tooltip and has no description.
+    let about = named(&nodes, "about");
+    assert_eq!(
+        (about.name.as_deref(), about.description.as_deref()),
+        (Some("About"), None)
+    );
+    // Exactly these rows are described: nothing leaks to a row inside a Button.
+    let described: Vec<_> = nodes.iter().filter(|n| n.description.is_some()).collect();
+    assert_eq!(described.len(), 2, "{described:#?}");
+    let mut described: Vec<_> = described.into_iter().filter_map(own).collect();
+    described.sort_unstable();
+    assert_eq!(described, ["count", "send"]);
+}
+
+#[test]
+fn a_role_target_never_matches_a_description() {
+    let outcome = with_demo(640., 400., 1.0, |mut h| async move {
+        first_frame(&h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let target = Target::Role {
+            role: "Button".into(),
+            name: "Type a name first".into(),
+            nth: None,
+        };
+        pilot.handle(click(target, 0), &mut h.cx).await
+    });
+    let Outcome::Err(error) = outcome else {
+        panic!("unexpected: {outcome:?}")
+    };
+    assert_eq!(error.code, ErrorCode::ElementNotFound, "{error:?}");
 }
 
 #[test]

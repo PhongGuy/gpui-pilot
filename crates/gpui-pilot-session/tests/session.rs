@@ -630,6 +630,57 @@ fn inner_live_region() {
 }
 
 #[test]
+fn a_labelled_button_reports_its_tooltip_as_its_description() {
+    outer("inner_description", "description ok");
+}
+
+#[test]
+#[ignore = "runs inside the sandbox through a_labelled_button_reports_its_tooltip_as_its_description"]
+fn inner_description() {
+    if !inner() {
+        return;
+    }
+    let mut session = Session::start(OUTPUT).unwrap();
+    let demo = Demo::spawn();
+    session
+        .wait_window(demo.pid(), Duration::from_secs(15))
+        .unwrap();
+    session
+        .place(demo.pid(), Rect::new(0., 0., 800., 600.))
+        .unwrap();
+    settled_tree(&mut session, demo.pid(), |nodes| {
+        nodes.iter().any(|n| n.id.as_deref() == Some("send"))
+    });
+    // The same description headless reports, read from the cache walk.
+    let (nodes, walked) = session.tree_walked(demo.pid(), false).unwrap();
+    assert_eq!(walked, Walked::Cache);
+    let by_id = |id: &str| nodes.iter().find(|n| n.id.as_deref() == Some(id)).unwrap();
+    // AT-SPI reports a disabled Button as enabled (accesskit only drops Enabled for read-only
+    // roles), so only the description is compared here.
+    let send = by_id("send");
+    assert_eq!(
+        send.description.as_deref(),
+        Some("Type a name first"),
+        "{send:#?}"
+    );
+    let about = by_id("about");
+    assert_eq!(
+        (about.name.as_deref(), about.description.as_deref()),
+        (Some("About"), None),
+        "{about:#?}"
+    );
+    // The per-node fallback reads it too.
+    let (old, walked) = session.tree_walked(demo.pid(), true).unwrap();
+    assert_eq!(walked, Walked::Fallback);
+    let send = old
+        .iter()
+        .find(|n| n.id.as_deref() == Some("send"))
+        .unwrap();
+    assert_eq!(send.description.as_deref(), Some("Type a name first"));
+    println!("description ok");
+}
+
+#[test]
 fn eis_clicks_and_types_off_origin_at_scale_one_and_a_half() {
     outer("inner_gate", "gate ok");
 }

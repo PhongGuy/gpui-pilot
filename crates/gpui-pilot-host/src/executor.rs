@@ -23,9 +23,9 @@ use crate::input::{changed_to, drag_press_over, modifier_only, press_keystrokes}
 use crate::{
     Actionable, Dialog, Frame, Layering, MAX_NOTCHES, NOTCH_MS_RANGE, Observed, PathPrompt,
     PilotPlatform, PilotWindow, PromptAnswered, Resolved, a11y_only, actionable, authored,
-    click_events, dispatch_events, dispatch_keystrokes, drag_move, drag_path, drag_release,
-    focused_input_masked, hover_events, live, notch_events, observe, parse_keys, resolve,
-    scroll_events, settle, subtree, text_keystrokes, to_nodes,
+    click_events, describe, dispatch_events, dispatch_keystrokes, drag_move, drag_path,
+    drag_release, focused_input_masked, hover_events, live, notch_events, observe, parse_keys,
+    resolve, scroll_events, settle, subtree, text_keystrokes, to_nodes,
 };
 
 /// How often `tree` re-reads the snapshots while it waits for its target.
@@ -1338,8 +1338,9 @@ fn on_window<T>(
 }
 
 /// Ticks inactive, draws one frame with accessibility on, then in one update observes the
-/// snapshots, ranks them, appends `a11y_only`, `authored` and `live` rows (each read against
-/// the snapshots alone), turns accessibility off (unless a recording pinned it) and runs `f`.
+/// snapshots, ranks and describes them, appends `a11y_only`, `authored` and `live` rows (each
+/// read against the snapshots alone), turns accessibility off (unless a recording pinned it) and
+/// runs `f`.
 /// Without a tree the snapshots pass through unranked.
 fn observe_with_a11y<R>(
     window: &PilotWindow,
@@ -1360,6 +1361,7 @@ fn observe_with_a11y<R>(
         if let Some(tree) = window.a11y_tree() {
             let layering = Layering::from_update(&tree);
             layering.assign(&mut observed);
+            describe(&tree, &mut observed);
             let scale = gpui_window.scale_factor();
             // Row centres are relative to the content, so visibility is judged against the
             // window's own area, never its place on the screen.

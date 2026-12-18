@@ -17,7 +17,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{TitleBar, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, IconName, TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, DragMoveEvent, ElementId, Entity, ExternalPaths, GlobalElementId,
@@ -1495,8 +1495,8 @@ impl Render for DemoView {
                         cx.listener(|view: &mut Self, _, _, cx| view.pick_open(true, cx)),
                     ))
                     // GPUI's own tooltip, unlike the kit Button's managed one, hides in
-                    // keyboard modality, as an app's plain `div().tooltip` does; last, so the
-                    // others keep their positions.
+                    // keyboard modality, as an app's plain `div().tooltip` does; after the
+                    // others, so they keep their positions.
                     .child(
                         div()
                             .id("tipped")
@@ -1505,6 +1505,21 @@ impl Render for DemoView {
                             .child("Tipped")
                             .tooltip(|window, cx| Tooltip::new("Tip").build(window, cx))
                             .test_support(),
+                    )
+                    // A labelled kit Button keeps its tooltip as its description, disabled or
+                    // not; an icon-only one is named by its tooltip instead.
+                    .child(
+                        Button::new("send")
+                            .accessibility_id("send")
+                            .label("Send")
+                            .disabled(true)
+                            .tooltip("Type a name first"),
+                    )
+                    .child(
+                        Button::new("about")
+                            .accessibility_id("about")
+                            .icon(IconName::Info)
+                            .tooltip("About"),
                     ),
             )
             .when(self.debounced, |this| {
