@@ -273,6 +273,7 @@ pub struct DemoView {
     /// On `--live-region`, the window shows only `live-box` holding a kit LiveRegion with
     /// `live_text`, and `live-set` / `live-clear` buttons that set it to `Saved 3 files` or empty.
     pub live_region: bool,
+    /// The LiveRegion's current text; empty gives its node no name or value.
     pub live_text: String,
     pub dialog_select: Entity<SelectState<Vec<gpui_kit::SharedString>>>,
     ctx_focus: gpui_kit::FocusHandle,

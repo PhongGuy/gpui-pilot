@@ -215,7 +215,8 @@ pub fn authored(
 /// ancestor's path plus `a11y-live-<n>`, `n` counting that ancestor's live rows in pre-order.
 ///
 /// A kit LiveRegion registers no snapshot, so this is the only way it is listed. An authored
-/// leaf is left to [`authored`]. `scale` and `window` are as for [`a11y_only`].
+/// leaf is left to [`authored`] and a list row to [`a11y_only`], so nothing is listed twice.
+/// `scale` and `window` are as for [`a11y_only`].
 pub fn live(
     update: &TreeUpdate,
     layering: &Layering,
@@ -231,6 +232,7 @@ pub fn live(
         if !matches!(node.live(), Some(Live::Polite | Live::Assertive))
             || known.contains_key(&id)
             || is_authored(node, id, &known)
+            || (node.role() == Role::ListItem && parent.is_some())
         {
             return;
         }
@@ -1188,7 +1190,7 @@ mod tests {
     #[test]
     fn a_live_row_outside_its_parent_or_the_window_is_not_visible() {
         let update = tree(
-            vec![NodeId(100)],
+            vec![NodeId(100), NodeId(9)],
             vec![
                 (
                     NodeId(100),
@@ -1207,10 +1209,76 @@ mod tests {
                     n.set_live(Live::Polite);
                     n
                 }),
+                (
+                    NodeId(9),
+                    status(Some(Live::Polite), "Far", rect(1100., 0., 1200., 20.)),
+                ),
             ],
         );
         let found = live_rows(&update, &[]);
-        assert_eq!(found.len(), 2);
+        assert_eq!(found.len(), 3);
         assert!(found.iter().all(|row| !row.visible), "{found:?}");
+    }
+
+    #[test]
+    fn live_rows_number_per_known_ancestor_through_unknown_nodes() {
+        let (a, b) = (
+            Observed::new(path(&["a"]), Bounds::default()),
+            Observed::new(path(&["b"]), Bounds::default()),
+        );
+        let (na, nb) = (node_id(&a.path), node_id(&b.path));
+        let live_leaf = |text| status(Some(Live::Polite), text, rect(0., 0., 9., 9.));
+        let update = tree(
+            vec![na, nb, NodeId(9)],
+            vec![
+                (
+                    na,
+                    group(
+                        Role::Group,
+                        rect(0., 0., 100., 100.),
+                        vec![NodeId(50), NodeId(3)],
+                    ),
+                ),
+                (
+                    NodeId(50),
+                    group(Role::Group, rect(0., 0., 100., 100.), vec![NodeId(2)]),
+                ),
+                (NodeId(2), live_leaf("a1")),
+                (NodeId(3), live_leaf("a2")),
+                (
+                    nb,
+                    group(Role::Group, rect(0., 0., 100., 100.), vec![NodeId(4)]),
+                ),
+                (NodeId(4), live_leaf("b1")),
+                (NodeId(9), live_leaf("root1")),
+            ],
+        );
+        assert_eq!(
+            names(&live_rows(&update, &[a, b])),
+            [
+                vec!["a".to_string(), "a11y-live-1".into()],
+                vec!["a".to_string(), "a11y-live-2".into()],
+                vec!["b".to_string(), "a11y-live-1".into()],
+                vec!["a11y-live-1".to_string()],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_live_list_row_is_left_to_the_list_row_pass() {
+        let mut row = item(rect(0., 0., 100., 20.));
+        row.set_live(Live::Polite);
+        let update = tree(
+            vec![NodeId(100)],
+            vec![
+                (
+                    NodeId(100),
+                    group(Role::List, rect(0., 0., 100., 100.), vec![NodeId(101)]),
+                ),
+                (NodeId(101), row),
+            ],
+        );
+        assert_eq!(rows(&update, &[], 1.0).len(), 1);
+        assert!(live_rows(&update, &[]).is_empty());
     }
 }
