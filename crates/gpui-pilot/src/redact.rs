@@ -183,6 +183,18 @@ mod tests {
     }
 
     #[test]
+    fn a_later_tree_scrubs_an_element_description() {
+        let secrets = vec![SECRET.to_owned()];
+        let mut value = json!({"nodes": [{"path": ["send"], "role": "Button", "name": "Send",
+                                          "description": format!("was {SECRET}")}]});
+        scrub_value(&mut value, &secrets);
+        assert_eq!(
+            value["nodes"][0]["description"],
+            json!("was <redacted 7 chars>")
+        );
+    }
+
+    #[test]
     fn short_remembered_texts_are_not_scrubbed_from_later_replies() {
         let secrets = vec!["e".to_owned(), "abc".to_owned()];
         let mut value = json!({"nodes": [{"path": ["name"], "name": "Save abc", "value": "e"}]});
