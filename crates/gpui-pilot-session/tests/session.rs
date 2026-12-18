@@ -680,6 +680,58 @@ fn inner_description() {
     println!("description ok");
 }
 
+// Pins the bridge's limit: it turns red once AT-SPI reports a disabled Button, and then the
+// read-only mapping in `tree.rs` and the documented session `click` limit must be revisited.
+#[test]
+fn atspi_still_reports_a_disabled_button_enabled() {
+    outer("inner_disabled_button", "disabled ok");
+}
+
+#[test]
+#[ignore = "runs inside the sandbox through atspi_still_reports_a_disabled_button_enabled"]
+fn inner_disabled_button() {
+    if !inner() {
+        return;
+    }
+    let mut session = Session::start(OUTPUT).unwrap();
+    let demo = Demo::spawn();
+    session
+        .wait_window(demo.pid(), Duration::from_secs(15))
+        .unwrap();
+    session
+        .place(demo.pid(), Rect::new(0., 0., 1280., 800.))
+        .unwrap();
+    let ready = |nodes: &[gpui_pilot_protocol::Node]| {
+        ["send", "agree"]
+            .iter()
+            .all(|id| nodes.iter().any(|n| n.id.as_deref() == Some(*id)))
+    };
+    settled_tree(&mut session, demo.pid(), ready);
+    for fallback in [false, true] {
+        let (nodes, walked) = session.tree_walked(demo.pid(), fallback).unwrap();
+        let expected = if fallback {
+            Walked::Fallback
+        } else {
+            Walked::Cache
+        };
+        assert_eq!(walked, expected);
+        let by_id = |id: &str| nodes.iter().find(|n| n.id.as_deref() == Some(id)).unwrap();
+        let send = by_id("send");
+        assert_eq!(
+            (send.role.as_deref(), send.disabled),
+            (Some("Button"), None),
+            "{walked:?}: {send:#?}"
+        );
+        let agree = by_id("agree");
+        assert_eq!(
+            (agree.role.as_deref(), agree.disabled),
+            (Some("CheckBox"), Some(true)),
+            "{walked:?}: {agree:#?}"
+        );
+    }
+    println!("disabled ok");
+}
+
 #[test]
 fn eis_clicks_and_types_off_origin_at_scale_one_and_a_half() {
     outer("inner_gate", "gate ok");

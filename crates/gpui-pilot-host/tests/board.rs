@@ -373,6 +373,23 @@ fn a_labelled_kit_button_reports_its_tooltip_as_its_description() {
 }
 
 #[test]
+fn a_disabled_kit_checkbox_and_button_both_read_disabled() {
+    let nodes = with_demo(640., 400., 1.0, |mut h| async move {
+        first_frame(&h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        tree_nodes(&pilot, &mut h).await
+    });
+    // Headless reads the kit's own flag for every role; session sees only the checkbox's.
+    let agree = named(&nodes, "agree");
+    assert_eq!(
+        (agree.role.as_deref(), agree.disabled),
+        (Some("CheckBox"), Some(true)),
+        "{agree:#?}"
+    );
+    assert_eq!(named(&nodes, "send").disabled, Some(true));
+}
+
+#[test]
 fn a_role_target_never_matches_a_description() {
     let outcome = with_demo(640., 400., 1.0, |mut h| async move {
         first_frame(&h).await;
