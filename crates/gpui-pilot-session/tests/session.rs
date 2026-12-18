@@ -648,11 +648,13 @@ fn inner_description() {
     session
         .place(demo.pid(), Rect::new(0., 0., 800., 600.))
         .unwrap();
-    let nodes = settled_tree(&mut session, demo.pid(), |nodes| {
+    settled_tree(&mut session, demo.pid(), |nodes| {
         nodes.iter().any(|n| n.id.as_deref() == Some("send"))
     });
-    let by_id = |id: &str| nodes.iter().find(|n| n.id.as_deref() == Some(id)).unwrap();
     // The same description headless reports, read from the cache walk.
+    let (nodes, walked) = session.tree_walked(demo.pid(), false).unwrap();
+    assert_eq!(walked, Walked::Cache);
+    let by_id = |id: &str| nodes.iter().find(|n| n.id.as_deref() == Some(id)).unwrap();
     let send = by_id("send");
     assert_eq!(
         (send.description.as_deref(), send.disabled),

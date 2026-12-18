@@ -22,6 +22,8 @@ const UNKNOWN_OBJECT: &str = "org.freedesktop.DBus.Error.UnknownObject";
 const NO_REPLY: &str = "org.freedesktop.DBus.Error.NoReply";
 const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
 const UNKNOWN_INTERFACE: &str = "org.freedesktop.DBus.Error.UnknownInterface";
+const UNKNOWN_PROPERTY: &str = "org.freedesktop.DBus.Error.UnknownProperty";
+const INVALID_ARGS: &str = "org.freedesktop.DBus.Error.InvalidArgs";
 const SERVICE_UNKNOWN: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
 const NAME_HAS_NO_OWNER: &str = "org.freedesktop.DBus.Error.NameHasNoOwner";
 const CACHE_PATH: &str = "/org/a11y/atspi/cache";
@@ -152,8 +154,8 @@ async fn cached(
     ))
 }
 
-/// A node from its cache item plus the id and extents read beside it. accesskit's cache item
-/// carries the AT-SPI name in `short_name` and the description in `name`.
+/// A node from its cache item plus the id and extents read beside it. The AT-SPI cache item
+/// carries the name in `short_name` and the description in `name`.
 fn raw_from_item(
     indices: Vec<u64>,
     item: CacheItem,
@@ -444,6 +446,29 @@ fn without_interface<T>(result: zbus::Result<T>) -> zbus::Result<Option<T>> {
     }
 }
 
+/// A fallback node's description, empty when the object cannot answer the property at all, so
+/// an app without one walks as before; a timeout or a vanished node still fails the read.
+fn optional_description(result: zbus::Result<String>) -> zbus::Result<String> {
+    match result {
+        Err(error) if missing(&error) || no_property(&error) => Ok(String::new()),
+        other => other,
+    }
+}
+
+/// True when `error` says the object has no such property, or refused the Get's arguments.
+fn no_property(error: &zbus::Error) -> bool {
+    match error {
+        zbus::Error::MethodError(name, ..) => {
+            matches!(name.as_str(), UNKNOWN_PROPERTY | INVALID_ARGS)
+        }
+        zbus::Error::FDO(error) => matches!(
+            **error,
+            zbus::fdo::Error::UnknownProperty(_) | zbus::fdo::Error::InvalidArgs(_)
+        ),
+        _ => false,
+    }
+}
+
 /// True when `error` says the object lacks the method or interface called.
 fn missing(error: &zbus::Error) -> bool {
     match error {
@@ -604,7 +629,7 @@ fn read(
         role: format!("{:?}", accessible.get_role()?),
         name: accessible.name()?,
         // The cache path costs no extra call for this; the fallback pays one per node.
-        description: without_interface(accessible.description())?.unwrap_or_default(),
+        description: optional_description(accessible.description())?,
         // A node without the Component interface is treated like the frame; any other failure,
         // a timeout above all, fails the walk instead of letting it limp on.
         extents: without_interface(component.get_extents(CoordType::Window))?,
@@ -1320,6 +1345,26 @@ mod tests {
         assert!(
             cache_reply(returned(&())).unwrap().is_none(),
             "an empty body"
+        );
+    }
+
+    #[test]
+    fn a_description_the_object_cannot_answer_reads_as_empty_but_a_timeout_fails() {
+        let fdo = |e: zbus::fdo::Error| Err(zbus::Error::FDO(Box::new(e)));
+        for error in [
+            zbus::fdo::Error::UnknownProperty("Description".into()),
+            zbus::fdo::Error::InvalidArgs("Description".into()),
+            zbus::fdo::Error::UnknownInterface("i".into()),
+        ] {
+            assert_eq!(optional_description(fdo(error)).unwrap(), "");
+        }
+        assert_eq!(optional_description(Ok("Tip".into())).unwrap(), "Tip");
+        assert!(optional_description(fdo(zbus::fdo::Error::NoReply("n".into()))).is_err());
+        assert!(
+            optional_description(Err(zbus::Error::InputOutput(
+                std::io::Error::from(std::io::ErrorKind::TimedOut).into()
+            )))
+            .is_err()
         );
     }
 
