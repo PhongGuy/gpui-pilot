@@ -24,8 +24,8 @@ use crate::{
     Actionable, Dialog, Frame, Layering, MAX_NOTCHES, NOTCH_MS_RANGE, Observed, PathPrompt,
     PilotPlatform, PilotWindow, PromptAnswered, Resolved, a11y_only, actionable, authored,
     click_events, dispatch_events, dispatch_keystrokes, drag_move, drag_path, drag_release,
-    focused_input_masked, hover_events, notch_events, observe, parse_keys, resolve, scroll_events,
-    settle, subtree, text_keystrokes, to_nodes,
+    focused_input_masked, hover_events, live, notch_events, observe, parse_keys, resolve,
+    scroll_events, settle, subtree, text_keystrokes, to_nodes,
 };
 
 /// How often `tree` re-reads the snapshots while it waits for its target.
@@ -1338,8 +1338,8 @@ fn on_window<T>(
 }
 
 /// Ticks inactive, draws one frame with accessibility on, then in one update observes the
-/// snapshots, ranks them, appends `a11y_only` and `authored` rows (both read against the
-/// snapshots alone), turns accessibility off (unless a recording pinned it) and runs `f`.
+/// snapshots, ranks them, appends `a11y_only`, `authored` and `live` rows (each read against
+/// the snapshots alone), turns accessibility off (unless a recording pinned it) and runs `f`.
 /// Without a tree the snapshots pass through unranked.
 fn observe_with_a11y<R>(
     window: &PilotWindow,
@@ -1366,8 +1366,10 @@ fn observe_with_a11y<R>(
             let area = Bounds::new(point(px(0.), px(0.)), gpui_window.viewport_size());
             let rows = a11y_only(&tree, &layering, &observed, scale, area);
             let shapes = authored(&tree, &layering, &observed, scale, area);
+            let regions = live(&tree, &layering, &observed, scale, area);
             observed.extend(rows);
             observed.extend(shapes);
+            observed.extend(regions);
         }
         a11y.end();
         f(observed, gpui_window, cx)
