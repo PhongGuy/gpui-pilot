@@ -365,11 +365,9 @@ fn a_labelled_kit_button_reports_its_tooltip_as_its_description() {
         (Some("About"), None)
     );
     // Exactly these rows are described: nothing leaks to a row inside a Button.
-    let mut described: Vec<_> = nodes
-        .iter()
-        .filter(|n| n.description.is_some())
-        .filter_map(own)
-        .collect();
+    let described: Vec<_> = nodes.iter().filter(|n| n.description.is_some()).collect();
+    assert_eq!(described.len(), 2, "{described:#?}");
+    let mut described: Vec<_> = described.into_iter().filter_map(own).collect();
     described.sort_unstable();
     assert_eq!(described, ["count", "send"]);
 }
