@@ -126,7 +126,7 @@ pub struct Node {
     pub role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// An app's longer text for the node; reported for headless canvas shapes only.
+    /// The node's accessibility description, when it has a non-empty one; never matched by targets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
