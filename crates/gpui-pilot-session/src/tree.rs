@@ -734,6 +734,26 @@ mod tests {
     }
 
     #[test]
+    fn read_only_without_enabled_reads_disabled_and_enabled_sensitive_does_not() {
+        // accesskit's two outcomes for a node: ReadOnly where its role supports it and it is
+        // read-only or disabled, else Enabled and Sensitive, whatever the app set.
+        let read_only = raw(None, &[State::Showing, State::ReadOnly]);
+        let node = read_only.into_node(1., &Rect::new(0., 0., 800., 600.));
+        assert_eq!(node.disabled, Some(true));
+        let enabled = raw(None, &[State::Showing, State::Enabled, State::Sensitive]);
+        let node = enabled.into_node(1., &Rect::new(0., 0., 800., 600.));
+        assert_eq!(node.disabled, None);
+    }
+
+    #[test]
+    fn a_selected_node_without_selectable_reads_no_selected() {
+        // accesskit drops Selectable from a disabled node, so a disabled selected tab reads none.
+        let node = raw(None, &[State::Showing, State::Selected])
+            .into_node(1., &Rect::new(0., 0., 800., 600.));
+        assert_eq!(node.selected, None);
+    }
+
+    #[test]
     fn the_frame_takes_the_client_size() {
         let raw = raw(Some((-1, -1, -1, -1)), &[State::Enabled]);
         assert!(!raw.has_extents());

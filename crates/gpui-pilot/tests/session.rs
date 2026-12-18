@@ -262,6 +262,38 @@ async fn a_session_kit_select_row_is_clicked_by_role_and_name() {
     assert_no_leaks(&pilot, inside, &dir).await;
 }
 
+/// The documented session limit: a disabled kit Button reads enabled through AT-SPI, so its
+/// click is sent and succeeds; a disabled Checkbox's role carries the state, so it is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_click_on_a_disabled_button_is_sent_and_on_a_checkbox_refused() {
+    if !session_tests(Network::None) {
+        return;
+    }
+    let pilot = Pilot::start(Some(&config())).await;
+    let launched = pilot.ok("launch", launch("none")).await;
+    let dir = launch_dir(&launched);
+    pilot
+        .ok("tree", json!({"wait_for": {"id": ["agree"]}}))
+        .await;
+    let clicked = pilot
+        .ok(
+            "click",
+            json!({"target": {"id": ["send"]}, "timeout_ms": 0}),
+        )
+        .await;
+    assert_eq!(clicked["clicked"]["id"], json!("send"), "{clicked}");
+    let refused = pilot
+        .err(
+            "click",
+            json!({"target": {"id": ["agree"]}, "timeout_ms": 0}),
+        )
+        .await;
+    assert_eq!(refused["code"], json!("Disabled"), "{refused}");
+    let inside = descendants(pilot.server_pid);
+    pilot.ok("close", json!({})).await;
+    assert_no_leaks(&pilot, inside, &dir).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_launch_names_the_apps_pid_on_the_host() {
     if !session_tests(Network::None) {

@@ -367,6 +367,25 @@ fn a_disabled_drag_source_is_refused_before_any_press() {
 }
 
 #[test]
+fn a_click_on_a_disabled_kit_button_or_checkbox_answers_disabled() {
+    let outcomes = with_demo(640., 400., 1.0, |mut h| async move {
+        first_frame(&h).await;
+        let pilot = Pilot::new(h.platform.clone());
+        let mut outcomes = Vec::new();
+        for target in ["send", "agree"] {
+            outcomes.push(pilot.handle(click(id(target), 0), &mut h.cx).await);
+        }
+        outcomes
+    });
+    for outcome in outcomes {
+        let Outcome::Err(error) = outcome else {
+            panic!("expected Disabled: {outcome:?}");
+        };
+        assert_eq!(error.code, ErrorCode::Disabled);
+    }
+}
+
+#[test]
 fn a_ctrl_scroll_carries_its_modifier_and_none_stays_held() {
     let (line, after) = with_demo(640., 400., 1.0, |mut h| async move {
         first_frame(&h).await;

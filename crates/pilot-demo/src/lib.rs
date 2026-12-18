@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::base::Root;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
@@ -1117,8 +1118,8 @@ impl<E: InteractiveElement> InteractiveElement for Draggable<E> {
 
 impl<E: InteractiveElement> StatefulInteractiveElement for Draggable<E> {}
 
-/// Reports its element as disabled to accessibility, which no GPUI widget does at the pinned
-/// version, so tests can check how actions treat a disabled target. Everything else delegates.
+/// Reports a plain element as disabled to accessibility, as kit controls do for themselves, so
+/// tests can check how actions treat a disabled drag source. Everything else delegates.
 pub struct AriaDisabled<E>(pub E);
 
 impl<E: InteractiveElement> InteractiveElement for AriaDisabled<E> {
@@ -1799,6 +1800,14 @@ impl Render for DemoView {
                 div()
                     .w(px(140.))
                     .child(Select::new(&self.plain).id("plain")),
+            )
+            // A disabled kit Checkbox: unlike the disabled `send` Button, its role lets AT-SPI
+            // report it disabled. After `plain`, so the others keep their positions.
+            .child(
+                Checkbox::new("agree")
+                    .accessibility_id("agree")
+                    .label("Agree")
+                    .disabled(true),
             )
             .into_any_element()
     }
