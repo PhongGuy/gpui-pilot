@@ -96,7 +96,7 @@ Releases are git tags with a semver version, for example `v0.12.0`. Each release
 - Linux. The host builds on GPUI's Linux platform, and the server uses Unix sockets and Linux namespaces. macOS and Windows are not supported.
 - Rust 1.100 or newer (the workspace `rust-version`).
 - A GPU that GPUI's wgpu renderer can use, plus the system libraries GPUI needs on Linux. Headless mode renders on the GPU even with no display.
-- An app on gpui-kit 1.0.0, the version the host pins (or an older host tag for an older gpui-kit; see above).
+- An app on gpui-kit 1.1.0, the version the host pins (or an older host tag for an older gpui-kit; see above).
 - For session mode, also:
   - `bwrap` (bubblewrap), with unprivileged user namespaces enabled;
   - `kwin_wayland` (KDE Plasma 6) and `dbus-run-session`;
@@ -377,8 +377,8 @@ printf '%s\n' 'launch {"mode": "headless"}' \
 - In session mode an app whose large accessibility tree moves every frame (about 1000 panning canvas shapes in a debug build, about 4000 in an optimised one) leaves its accessibility thread behind and its memory grows while the motion lasts. Tree reads (`tree`, `wait`, id targets) answer `Timeout` until the motion stops, so use point targets and screenshots while it moves. The AT-SPI registry may stop listing such an app; the pilot finds it by its pid and reads it again as soon as it answers. When several accessibility connections share that pid, tree reads also answer `Timeout`, until the registry lists the app again; `NotRunning` still means no connection with the pid exists.
 - In session mode `disabled` comes from AT-SPI, which reports it only for roles that can be read-only, such as checkboxes, radios, switches, sliders, selects, date pickers, text inputs, lists and grids; such an element that is read-only but enabled reads `disabled` too, and `click` refuses it. A disabled Button, Toggle, Link, Tab or menu item shows no `disabled` there, so `click` on it sends the press (the app ignores it) instead of waiting and answering `Disabled` as headless does. Wait for the state that enables it before clicking. A disabled element that is selected, such as a disabled current tab, also shows no `selected` in session mode.
 - Headless mode shares the host's network; use session mode with `none` or `pasta` when the app must not reach it.
-- `frames` numbers are only meaningful when the app's dependencies are built optimised.
-- The host pins gpui-kit 1.0.0; an app on another gpui-kit version needs a host release built for that version.
+- `frames` numbers are only meaningful when the app's dependencies are built optimised. Even then, headless times (`work`, `render`, `phases`) come from a build with debug assertions, which the host requires, so they can be well above a release build's; the report's `build` gives the opt level and `debug_assertions`. Compare them between recordings of the same build, and measure a release build of the app before quoting a time or planning a fix from one.
+- The host pins gpui-kit 1.1.0; an app on another gpui-kit version needs a host release built for that version.
 
 ## Contributing
 
