@@ -65,6 +65,8 @@ Each test starts its own KWin inside the sandbox; more than four at once miss KW
 
 A timing test's failure message ends with the machine's load. If it says the machine was overloaded, rerun that test alone with `-- --test-threads=1` and report both runs; a miss on a quiet machine is a regression. `GPUI_PILOT_SKIP_TIMING=1` skips the timing budgets.
 
+The `timing` profile inherits `dev`, so debug assertions and overflow checks stay on at `opt-level` 3; the headless host does not compile without debug assertions. Use its times to compare two runs, not as release-build numbers.
+
 ## CI
 
 CI is a backstop, not a substitute for running the checks yourself. The `gate` job runs fmt, clippy, both build profiles and the whole suite on mesa's software Vulkan driver (lavapipe) with the timing budgets skipped. `zizmor` audits the workflows, and `attribution` fails a PR whose title, body or commits credit an AI agent. Session tests never run in CI.
