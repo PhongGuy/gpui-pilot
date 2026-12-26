@@ -1,4 +1,4 @@
-# A backstop for master: the local gate, with session tests, stays mandatory before every merge,
+# A backstop for every PR: the local gate, with session tests, stays mandatory before every merge,
 # and a green run here says nothing about session mode.
 #
 # Session tests (GPUI_PILOT_SESSION_TESTS=1) are deliberately absent: they need bwrap,
@@ -6,10 +6,15 @@
 # They stay in the local gate; do not add them here.
 name: CI
 
+# Every PR runs in full, so an ordinary merge does not run again on master. Master runs when the
+# build cache's inputs change, since PRs can restore only what it saved, and by hand before a tag
+# or after a new Rust release.
 on:
   push:
     branches: [master]
+    paths: ['**/Cargo.toml', '**/Cargo.lock', '.cargo/**', '.github/workflows/ci.yml']
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -48,7 +53,11 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt, clippy
+      # Only master saves: a cache is about 5 GB of the repo's 10, no other PR can read a PR's own,
+      # and saving one could evict master's.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Install build dependencies and lavapipe
         run: |
           sudo apt-get update
