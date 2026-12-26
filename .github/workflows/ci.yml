@@ -48,7 +48,11 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt, clippy
+      # Only master saves: a cache is about 5 GB of the repo's 10, no other PR can read a PR's own,
+      # and saving one could evict master's.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Install build dependencies and lavapipe
         run: |
           sudo apt-get update
