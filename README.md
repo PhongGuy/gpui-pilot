@@ -89,14 +89,14 @@ The sandbox holds only the launch's own folder, the app binary itself, the gpui-
 
 The server and host agree on a protocol version in their first message. This release speaks protocol 16. The server still launches hosts back to protocol 7: it retries at the version the host names and answers `Unsupported` for the features an older host lacks (`compose` needs 16, `hold` and `release` on `key` need 15, `hold` on `drag` and its continuation need 14, `appearance: light` on `launch` and `fail` on `pick_file` need 13, `a11y` on `frames` 12, `resize` 11, `drop` 10, a right or middle `drag` 9, `modifiers` on `click` and `drag` 8). To use a newer feature, move the app's `gpui-pilot-host` to the matching tag and rebuild the pilot binary.
 
-Releases are git tags with a semver version, for example `v0.12.0`. Each release's host is built against one gpui-kit version: v0.1.0 against gpui-kit 0.7.1, v0.2.0 and v0.3.0 against 0.9.0, v0.3.1 to v0.5.0 against 0.9.1, v0.6.0 against 0.10.0, v0.7.0 to v0.10.0 against 0.11.0, v0.11.0 to v0.14.3 against 0.12.0, v0.15.0 to v0.15.13 against 0.13.0, v0.16.0 to v0.16.2 against 1.0.0, the first kit on the official `gpui` crates instead of the `gpui-pre` fork, and v0.17.0 and v0.17.1 against 1.1.0. A move to a new gpui-kit is a minor version, since the app has to move with it. v0.1.0 to v0.8.1 speak protocol 11, v0.9.0 to v0.9.6 speak 12, v0.10.0 and v0.11.0 speak 13, v0.12.0 and v0.12.1 speak 14, v0.13.0 speaks 15, and v0.14.0 to v0.17.1 speak 16. The server launches hosts back to protocol 7, so the newest installed server drives apps pinned to any of these tags; an older server cannot drive a newer host. A host newer than the server is refused with `ProtocolMismatch`; since v0.9.5 its message tells you to restart (reconnect) the MCP server or install the host's tag, while an older server passes on the host's own refusal, which only names both versions. A host older than protocol 7 is refused with `ProtocolMismatch` telling you to move the app's `gpui-pilot-host` to a newer tag.
+Releases are git tags with a semver version, for example `v0.12.0`. Each release's host is built against one gpui-kit version: v0.1.0 against gpui-kit 0.7.1, v0.2.0 and v0.3.0 against 0.9.0, v0.3.1 to v0.5.0 against 0.9.1, v0.6.0 against 0.10.0, v0.7.0 to v0.10.0 against 0.11.0, v0.11.0 to v0.14.3 against 0.12.0, v0.15.0 to v0.15.13 against 0.13.0, v0.16.0 to v0.16.2 against 1.0.0, the first kit on the official `gpui` crates instead of the `gpui-pre` fork, v0.17.0 and v0.17.1 against 1.1.0, and v0.18.0 against 1.2.0. A move to a new gpui-kit is a minor version, since the app has to move with it. v0.1.0 to v0.8.1 speak protocol 11, v0.9.0 to v0.9.6 speak 12, v0.10.0 and v0.11.0 speak 13, v0.12.0 and v0.12.1 speak 14, v0.13.0 speaks 15, and v0.14.0 to v0.18.0 speak 16. The server launches hosts back to protocol 7, so the newest installed server drives apps pinned to any of these tags; an older server cannot drive a newer host. A host newer than the server is refused with `ProtocolMismatch`; since v0.9.5 its message tells you to restart (reconnect) the MCP server or install the host's tag, while an older server passes on the host's own refusal, which only names both versions. A host older than protocol 7 is refused with `ProtocolMismatch` telling you to move the app's `gpui-pilot-host` to a newer tag.
 
 ## Requirements
 
 - Linux. The host builds on GPUI's Linux platform, and the server uses Unix sockets and Linux namespaces. macOS and Windows are not supported.
 - Rust 1.100 or newer (the workspace `rust-version`).
 - A GPU that GPUI's wgpu renderer can use, plus the system libraries GPUI needs on Linux. Headless mode renders on the GPU even with no display.
-- An app on gpui-kit 1.1.0, the version the host pins (or an older host tag for an older gpui-kit; see above).
+- An app on gpui-kit 1.2.0, the version the host pins (or an older host tag for an older gpui-kit; see above).
 - For session mode, also:
   - `bwrap` (bubblewrap), with unprivileged user namespaces enabled;
   - `kwin_wayland` (KDE Plasma 6) and `dbus-run-session`;
@@ -109,7 +109,7 @@ Releases are git tags with a semver version, for example `v0.12.0`. Each release
 ## Install the server
 
 ```sh
-cargo install --locked --git https://github.com/PhongGuy/gpui-pilot --tag v0.17.1 gpui-pilot
+cargo install --locked --git https://github.com/PhongGuy/gpui-pilot --tag v0.18.0 gpui-pilot
 ```
 
 This installs `gpui-pilot` into `~/.cargo/bin`. `gpui-pilot mcp` (or `gpui-pilot` with no argument) serves MCP over stdio, and `gpui-pilot --version` prints the installed version.
@@ -173,8 +173,8 @@ publish = false
 
 [dependencies]
 my-app = { path = "../../crates/my-app" }
-gpui-kit = "=1.1.0"
-gpui-pilot-host = { git = "https://github.com/PhongGuy/gpui-pilot", tag = "v0.17.1" }
+gpui-kit = "=1.2.0"
+gpui-pilot-host = { git = "https://github.com/PhongGuy/gpui-pilot", tag = "v0.18.0" }
 anyhow = "1"
 
 # Optional: optimised dependencies make the app much faster under the pilot.
@@ -247,6 +247,13 @@ fn open(&self, launch: Launch, cx: &mut App) -> Task<anyhow::Result<AnyWindowHan
 ```
 
 Porting an app from v0.15.x (gpui-kit 0.13.0) to v0.16.0 (gpui-kit 1.0.0): gpui-kit 1.0.0 builds on the official `gpui` 0.3 crates instead of the `gpui-pre` fork, and `PilotApp` and `run` are unchanged. In the pilot package, set `gpui-kit = "=1.0.0"` and the host's tag. If the app or the pilot package names GPUI crates itself, rename them: `gpui-pre` is `gpui`, `gpui-pre-platform` is `gpui_platform`, `gpui-pre-linux` is `gpui_platform_linux`, `gpui-pre-wgpu` is `gpui_renderer_wgpu` and `gpui-pre-scheduler` is `gpui_scheduler`. Rename them in profile overrides too: a `[profile.dev.package.gpui-pre]` or `[profile.test.package.gpui-pre]` left on the old name still builds but no longer applies, so check with `cargo build -v` that `gpui` gets the `opt-level` you set. GPUI's `ZED_*` environment variables are now `GPUI_*` (`GPUI_HEADLESS`, `GPUI_DEVICE_ID`, `GPUI_FONTS_*`); the pilot reads none of them. Kit `Select` and `ComboBox` rows now come from the kit, named, instead of as unnamed `a11y-listitem-<n>` rows: a test that clicked `a11y-listitem-2` now targets `{"role": "ListItem", "name": "green"}`. Log filters move with the crates: GPUI's Linux platform logs under `gpui_platform_linux` and its renderer under `gpui_renderer_wgpu`.
+
+Porting an app from v0.17.x (gpui-kit 1.1.0) to v0.18.0 (gpui-kit 1.2.0): set `gpui-kit = "=1.2.0"` and the host's tag; `gpui` stays 0.3.0 and nothing in `PilotApp` or `run` changes. The kit changes what some keys do, so a test that sends them may need an update:
+
+- Enter in a confirm `AlertDialog` with a primary OK button now confirms, where it used to cancel.
+- `key` with a lone `alt` or `f10` moves the focus to the app's `AppMenuBar`. A click, scroll or drag with `alt` does not.
+- A `ToggleGroup` or `Rating` is one Tab stop, with arrow keys inside it.
+- A menu opens with its checked item highlighted, so Enter right after opening picks that item.
 
 Porting an app from v0.16.x (gpui-kit 1.0.0) to v0.17.0 (gpui-kit 1.1.0): set `gpui-kit = "=1.1.0"` and the host's tag; `gpui` stays 0.3.0 and nothing in `PilotApp` or `run` changes. The kit changes what some trees show. An editable Input with a list popup now has the role `EditableComboBox` instead of `ComboBox`, so a target naming that role moves with it; a plain `Select` stays `ComboBox`. Kit dock panels draw uncached while accessibility is on, so session mode now lists panels it could miss before.
 
@@ -378,7 +385,7 @@ printf '%s\n' 'launch {"mode": "headless"}' \
 - In session mode `disabled` comes from AT-SPI, which reports it only for roles that can be read-only, such as checkboxes, radios, switches, sliders, selects, date pickers, text inputs, lists and grids; such an element that is read-only but enabled reads `disabled` too, and `click` refuses it. A disabled Button, Toggle, Link, Tab or menu item shows no `disabled` there, so `click` on it sends the press (the app ignores it) instead of waiting and answering `Disabled` as headless does. Wait for the state that enables it before clicking. A disabled element that is selected, such as a disabled current tab, also shows no `selected` in session mode.
 - Headless mode shares the host's network; use session mode with `none` or `pasta` when the app must not reach it.
 - `frames` numbers are only meaningful when the app's dependencies are built optimised. Even then, headless times (`work`, `render`, `phases`) come from a build with debug assertions, which the host requires, so they can be well above a release build's; the report's `build` gives the opt level and `debug_assertions`. Compare them between recordings of the same build, and measure a release build of the app before quoting a time or planning a fix from one.
-- The host pins gpui-kit 1.1.0; an app on another gpui-kit version needs a host release built for that version.
+- The host pins gpui-kit 1.2.0; an app on another gpui-kit version needs a host release built for that version.
 
 ## Contributing
 

@@ -10,7 +10,7 @@ publish.workspace = true
 gpui-pilot-protocol = { path = "../gpui-pilot-protocol" }
 reis = { version = "=0.7.1", default-features = false }
 xkbcommon = { version = "=0.9.0", default-features = false, features = ["wayland"] }
-zbus = { version = "=5.19.2", default-features = false, features = ["blocking-api", "async-io"] }
+zbus = { version = "=5.19.3", default-features = false, features = ["blocking-api", "async-io"] }
 atspi-proxies = "=0.14.0"
 atspi-common = "=0.14.0"
 async-io = "=2.6.0"
