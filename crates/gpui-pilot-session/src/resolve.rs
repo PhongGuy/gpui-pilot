@@ -17,6 +17,10 @@ pub struct Actionable {
 const CACHED_HINT: &str = "; an element that is drawn but missing from the tree may be inside a \
      cached view: draw cached views uncached while `window.is_a11y_active()`";
 
+/// Follows a missed id: headless ids come from `.id(..)`, which AT-SPI never sees.
+const ID_HINT: &str = "; in session mode an id is the element's `accessibility_id`, which \
+     `.id(..)` does not set: set one in the app, or target by role and name or a point";
+
 /// The node an element target names. A one-string id matches `Node.id` exactly and a
 /// non-empty `id_suffix` (else `InvalidArgument`) matches its end; role and exact name
 /// match with an optional `nth` (0-based, in node order). Zero matches is `ElementNotFound`
@@ -39,7 +43,7 @@ pub fn resolve(nodes: &[Node], target: &Target) -> Result<Node, PilotError> {
             pick(found, None, || {
                 let mut error = PilotError::new(
                     ErrorCode::ElementNotFound,
-                    format!("no element path matches [{wanted:?}]"),
+                    format!("no element path matches [{wanted:?}]{ID_HINT}"),
                 );
                 error.nearest = nearest(nodes, wanted);
                 error
@@ -59,7 +63,7 @@ pub fn resolve(nodes: &[Node], target: &Target) -> Result<Node, PilotError> {
             pick(found, None, || {
                 let mut error = PilotError::new(
                     ErrorCode::ElementNotFound,
-                    format!("no element's own id ends with {id_suffix:?}"),
+                    format!("no element's own id ends with {id_suffix:?}{ID_HINT}"),
                 );
                 error.nearest = nearest(nodes, id_suffix);
                 error
@@ -397,6 +401,29 @@ mod tests {
         }
         let past = resolve(&all, &role("Button", "Open", Some(2))).unwrap_err();
         assert!(!past.message.contains("cached view"), "{}", past.message);
+    }
+
+    #[test]
+    fn a_missed_id_says_what_a_session_id_is() {
+        let all = nodes();
+        let suffix = Target::IdSuffix {
+            id_suffix: "nope".into(),
+        };
+        for target in [id("nope"), suffix] {
+            let missing = resolve(&all, &target).unwrap_err();
+            assert!(
+                missing.message.contains("`accessibility_id`")
+                    && missing.message.contains("role and name"),
+                "{}",
+                missing.message
+            );
+        }
+        let named = resolve(&all, &role("Button", "Nope", None)).unwrap_err();
+        assert!(
+            !named.message.contains("accessibility_id"),
+            "{}",
+            named.message
+        );
     }
 
     #[test]
