@@ -327,7 +327,7 @@ A worktree builds into its own `target/`, so its first build is a cold one and c
 Most tools take a target, which is one of:
 
 - `{"id": ["sidebar", "save"]}`: an element path. The last segment is the element's own id and earlier ones are its ancestors in order, with gaps allowed. Segments are strings or non-negative integers.
-- `{"id_suffix": "save"}`: an element whose own id ends with this text.
+- `{"id_suffix": "save"}`: an element whose own id ends with this text. In session mode both id targets match only an element's `accessibility_id`, which `.id(..)` does not set.
 - `{"role": "Button", "name": "Save", "nth": 0}`: the nth element with this role and exact name (`nth` defaults to 0).
 - `{"x": 120, "y": 40}`: a point in logical pixels relative to the window's content.
 
